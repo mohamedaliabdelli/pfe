@@ -1,0 +1,46 @@
+/* =========================
+   DARK MODE (override)
+========================= */
+body.dark{
+  --bg:#0f1115;
+  --surface:#1a1d23;
+  --surface2:#22252c;
+
+  --text:#ffffff;
+  --muted:#a0a4ab;
+  --muted2:#6c717a;
+
+  --border:rgba(255,255,255,.08);
+  --border2:rgba(255,255,255,.04);
+
+  --orange-glow:rgba(232,97,0,.35);
+  --hero-glow:rgba(232,97,0,.08);
+}
+
+/* Corrections pour éléments en dur (important) */
+body.dark .nav-links a:hover{
+  background:rgba(255,255,255,.08);
+}
+
+body.dark .btn-ghost{
+  background:rgba(255,255,255,.06);
+}
+body.dark .btn-ghost:hover{
+  background:rgba(255,255,255,.12);
+}
+
+body.dark .dp-close{
+  background:rgba(255,255,255,.06);
+}
+body.dark .dp-close:hover{
+  background:rgba(255,255,255,.12);
+}
+
+body.dark .ht tr:hover td{
+  background:rgba(255,255,255,.05);
+}
+
+/* Option premium */
+body.dark nav{
+  background:rgba(20,22,28,.85);
+}

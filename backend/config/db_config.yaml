@@ -1,0 +1,7 @@
+database:
+  charset: utf8mb4
+  host: localhost
+  name: incidents_reseau
+  password: Dali-123
+  port: 3306
+  user: root

@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DRS — Dashboard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/style_claire.css">
+
+</head>
+<body>
+
+  <!-- NAV -->
+  <nav>
+    <a class="nav-logo" href="dashboard.html">
+      <img class="nav-logo-img" src="../assets/Orange_small_logo.png" alt="Orange">
+      <div class="nav-logo-name">DRS</div>
+    </a>
+    <div class="nav-links">
+      <a href="dashboard.html" class="active">Dashboard</a>
+      <a href="vswr.html">VSWR</a>
+      <a href="clock.html">Clock</a>
+      <a href="rtwp.html">RTWP</a>
+      <a href="env_alarms.html">ENV</a>
+      <a href="impact_service.html">Impact</a>
+      <a href="map.html">Carte</a>
+      <a href="ai_agent.html">AI Agent</a>
+    </div>
+    <div class="nav-right">
+      <button id="themeBtn" onclick="toggleTheme()" class="btn btn-ghost">Mode sombre</button>
+      <span class="nav-time" id="navTime">—</span>
+      <a href="index.html" class="btn btn-ghost btn-sm">Déconnexion</a>
+    </div>
+  </nav>
+
+  <!-- FILTER BAR -->
+  <div class="filter-bar">
+    <span class="fl">Statut :</span>
+    <div class="toggle-grp">
+      <button class="tg active" id="fAll"       onclick="setFilter('all')">Tous</button>
+      <button class="tg"        id="fCleared"   onclick="setFilter('cleared')">✓ Cleared</button>
+      <button class="tg"        id="fUncleared" onclick="setFilter('uncleared')">✗ Uncleared</button>
+    </div>
+    <div class="fsep"></div>
+    <span class="fl">Domaine :</span>
+    <div class="dom-btns">
+      <button class="db-btn active" onclick="setDomain('all',this)">Tous</button>
+      <button class="db-btn" onclick="setDomain('VSWR',this)">VSWR</button>
+      <button class="db-btn" onclick="setDomain('Clock',this)">Clock</button>
+      <button class="db-btn" onclick="setDomain('RTWP',this)">RTWP</button>
+      <button class="db-btn" onclick="setDomain('ENV',this)">ENV</button>
+      <button class="db-btn" onclick="setDomain('Impact Service',this)">Impact</button>
+    </div>
+    <span class="filter-active-badge" id="filterBadge"></span>
+    <button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="loadAllData()">↻ Actualiser</button>
+  </div>
+
+  <div class="conn-bar">
+    <div class="conn-dot spin" id="connDot"></div>
+    <span class="conn-txt" id="connTxt">Connexion MySQL…</span>
+  </div>
+  <div class="loading-bar" id="loadingBar"></div>
+
+
+  <!-- HERO -->
+  <div class="hero">
+    <div class="hero-eye">Direction Réseaux et Services</div>
+    <div class="hero-title">Dashboard — Vue Globale</div>
+    <div class="hero-meta">
+      <span class="hbadge hb-live" id="dbBadge">Connexion…</span>
+      <span style="font-size:11px;color:var(--muted);font-weight:300" id="lastUpd">—</span>
+      <span class="filter-info" id="filterInfo"></span>
+    </div>
+  </div>
+
+  <!-- KPIs -->
+  <div class="kpi-row">
+    <div class="kpi"><div class="kpi-lbl">Total alarmes</div><div class="kpi-val" id="kTotal">—</div><div class="kpi-ts" id="kTotalTs">—</div></div>
+    <div class="kpi"><div class="kpi-lbl">Cleared</div><div class="kpi-val" id="kCleared">—</div><div class="kpi-ts" id="kClearedTs">—</div></div>
+    <div class="kpi"><div class="kpi-lbl">Uncleared</div><div class="kpi-val" id="kUncleared">—</div><div class="kpi-ts" id="kUnclearedTs">—</div></div>
+    <div class="kpi"><div class="kpi-lbl">Taux d'effacement</div><div class="kpi-val" id="kRate">—</div><div class="kpi-ts" id="kRateTs">—</div></div>
+  </div>
+
+  <!-- CHARTS -->
+  <div class="sec">
+    <div class="sec-title">Graphiques — filtrés selon la sélection</div>
+    <div class="sec-sub">Cliquez pour zoomer · Tous les graphiques reflètent le filtre actif</div>
+  </div>
+
+  <div class="cg2" style="padding-bottom:0">
+    <div class="cb" onclick="toggleZoom(this)">
+      <div class="cb-tip">Zoom</div>
+      <div class="cb-title">Bilan par semaine</div>
+      <div class="cb-sub">Cleared vs Uncleared — 8 semaines</div>
+      <div class="cw"><canvas id="cWeekly"></canvas></div>
+    </div>
+    <div class="cb" onclick="toggleZoom(this)">
+      <div class="cb-tip">Zoom</div>
+      <div class="cb-title">Évolution par Sévérité</div>
+      <div class="cb-sub">Critical · Major · Minor · Warning</div>
+      <div class="cw"><canvas id="cSeverity"></canvas></div>
+    </div>
+  </div>
+  <div class="cg3">
+    <div class="cb" onclick="toggleZoom(this)">
+      <div class="cb-tip">Zoom</div>
+      <div class="cb-title">Répartition par domaine</div>
+      <div class="cb-sub">Volume par table MySQL</div>
+      <div class="cw"><canvas id="cDonut"></canvas></div>
+    </div>
+    <div class="cb" onclick="toggleZoom(this)">
+      <div class="cb-tip">Zoom</div>
+      <div class="cb-title">Taux d'effacement (%)</div>
+      <div class="cb-sub">Par domaine — filtré</div>
+      <div class="cw"><canvas id="cRate"></canvas></div>
+    </div>
+    <div class="cb" onclick="toggleZoom(this)">
+      <div class="cb-tip">Zoom</div>
+      <div class="cb-title">Cleared vs Uncleared</div>
+      <div class="cb-sub">Par domaine — filtré</div>
+      <div class="cw"><canvas id="cStatus"></canvas></div>
+    </div>
+  </div>
+
+  <!-- TOP 10 BAGOTS — occurrence_times > 1 -->
+  <div class="sec">
+    <div class="sec-title" id="bagotTitle">Top 10 Sites — Bagots</div>
+    <div class="sec-sub">Sites avec occurrence_times &gt; 1 · Filtre actif appliqué</div>
+  </div>
+  <div class="cg2" style="padding-bottom:0">
+    <div class="cb" onclick="toggleZoom(this)">
+      <div class="cb-tip">Zoom</div>
+      <div class="cb-title">Top 10 Bagots (occurrence &gt; 1)</div>
+      <div class="cb-sub">Sites rf_site_name / alarm_source / bbu_name</div>
+      <div class="cw" style="height:240px"><canvas id="cBagots"></canvas></div>
+    </div>
+    <div class="t10" style="margin:0">
+      <div class="t10-head">
+        <div class="t10-ht">Top 10 Bagots — Détail</div>
+        <div class="t10-badges">
+          <span class="badge badge-or" id="badgeDom">Tous</span>
+          <span class="badge badge-mu" id="badgeStat">Tous statuts</span>
+        </div>
+      </div>
+      <table class="t10-table">
+        <thead><tr><th style="width:38px">#</th><th>Site</th><th style="width:100px">Occurrences</th><th style="width:160px">Proportion</th></tr></thead>
+        <tbody id="bagotBody"><tr class="empty-row"><td colspan="4">En attente des données…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TOP 10 ALARMES TABLE SEULEMENT -->
+  <div class="sec" style="margin-top:12px">
+    <div class="sec-title" id="top10Title">Top 10 Alarmes</div>
+    <div class="sec-sub" id="top10Sub">Filtre actif appliqué</div>
+  </div>
+  <div class="top10-wrap">
+    <div class="t10">
+      <div class="t10-head">
+        <div class="t10-ht">Alarmes les plus fréquentes</div>
+        <div class="t10-badges">
+          <span class="badge badge-or" id="badgeDom2">Tous</span>
+          <span class="badge badge-mu" id="badgeStat2">Tous statuts</span>
+        </div>
+      </div>
+      <table class="t10-table">
+        <thead><tr><th style="width:38px">#</th><th>Alarme</th><th style="width:110px">Occurrences</th><th style="width:180px">Proportion</th></tr></thead>
+        <tbody id="top10Body"><tr class="empty-row"><td colspan="4">En attente des données MySQL…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- IMPORT + HISTORY -->
+  <div class="sec"><div class="sec-title">Import & Historique</div></div>
+  <div class="ug">
+    <!-- IMPORT -->
+    <!-- 
+  REMPLACER la section Import existante dans dashboard.html
+  Coller ce bloc à la place du bloc "IMPORT + HISTORY" actuel
+-->
+
+<!-- IMPORT -->
+<div class="sec"><div class="sec-title">Importer un fichier</div></div>
+<div style="padding:0 20px 20px">
+  <div class="ubox">
+    
+    <div class="upload-area" id="uploadArea">
+      <input type="file" id="fileInput" accept=".xlsx,.csv" onchange="onFileSelect(this)">
+      <span class="upload-icon">Fichier</span>
+      <p><strong>Glissez votre fichier ici</strong> ou cliquez</p>
+      <p style="margin-top:2px;font-size:10px" id="fileLabel">Aucun fichier selectionne (XLSX)</p>
+    </div>
+
+    <div id="autoOpts" style="margin-top:9px">
+      <button class="btn btn-primary btn-sm" style="width:100%" onclick="doClassify()">Importer </button>
+    </div>
+
+    <div id="manualOpts" style="display:none;margin-top:9px">
+      <div class="ctrls">
+        <select class="sel" id="domainSel">
+          <option value="VSWR">VSWR</option>
+          <option value="Clock">Clock</option>
+          <option value="RTWP">RTWP</option>
+          <option value="ENV">ENV</option>
+          <option value="Impact Service">Impact Service</option>
+        </select>
+        <button class="btn btn-primary btn-sm" onclick="doImport()">Importer</button>
+      </div>
+    </div>
+
+    <div id="trainOpts" style="display:none;margin-top:9px">
+      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:9px;font-size:11px;line-height:1.7;color:var(--muted)">
+        <strong style="color:var(--orange);font-size:12px">Fichier de reference</strong><br>
+        Enrichit la base de classification pour un domaine.
+      </div>
+      <div class="ctrls">
+        <select class="sel" id="trainDomainSel">
+          <option value="VSWR">VSWR</option>
+          <option value="Clock">Clock</option>
+          <option value="RTWP">RTWP</option>
+          <option value="ENV">ENV</option>
+          <option value="Impact Service">Impact Service</option>
+        </select>
+        <button class="btn btn-primary btn-sm" onclick="doTrain()">Enrichir</button>
+      </div>
+    </div>
+
+    <div class="progress" id="pb"><div class="progress-fill" id="pf"></div></div>
+    <div class="import-result" id="importResult"></div>
+  </div>
+
+  <!-- Historique des imports -->
+<div style="margin-top:20px">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <div style="font-size:12px;font-weight:700;color:var(--muted);letter-spacing:1px;text-transform:uppercase">
+      Historique des imports
+    </div>
+    <span style="font-size:11px;color:var(--muted)" id="histStats"></span>
+  </div>
+  <div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;overflow:hidden">
+    <table style="width:100%;border-collapse:collapse">
+      <thead>
+        <tr style="background:var(--surface3);font-size:10px;color:var(--muted);text-transform:uppercase">
+          <th style="padding:6px 8px;text-align:left">#</th>
+          <th style="padding:6px 8px;text-align:left">Fichier</th>
+          <th style="padding:6px 8px;text-align:left">Domaine</th>
+          <th style="padding:6px 8px;text-align:left">Inserees</th>
+          <th style="padding:6px 8px;text-align:left">Statut</th>
+          <th style="padding:6px 8px;text-align:left">Date</th>
+          <th style="padding:6px 8px;text-align:left">Action</th>
+        </tr>
+      </thead>
+      <tbody id="histBody">
+        <tr><td colspan="7" style="text-align:center;padding:12px;color:var(--muted);font-size:11px">Aucun import</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+
+<!-- Modal confirmation vider -->
+<div class="modal-bg" id="clearModal">
+  <div class="modal-box">
+    <div style="font-weight:700;font-size:14px;margin-bottom:12px">Vider la base de données</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px">
+      Cette action supprime toutes les alarmes. Elle est irréversible.
+    </div>
+    <select id="clearDomSel" style="
+      width:100%;background:var(--surface2);border:1px solid var(--border);
+      border-radius:6px;padding:7px 10px;color:var(--text);
+      font-size:12px;margin-bottom:14px
+    ">
+      <option value="all">Toutes les tables</option>
+      <option value="VSWR">VSWR</option>
+      <option value="Clock">Clock</option>
+      <option value="RTWP">RTWP</option>
+      <option value="ENV">ENV</option>
+      <option value="Impact Service">Impact Service</option>
+    </select>
+    
+    <div style="display:flex;justify-content:flex-end;gap:10px">
+      <button class="btn btn-ghost btn-sm" onclick="closeClearModal()">Annuler</button>
+      <button class="btn btn-danger btn-sm" onclick="confirmClear()">Suivant</button>
+    </div>
+  </div>
+</div>
+
+<div class="sec"><div class="sec-title">Maintenance</div></div>
+<div style="padding:0 20px 20px">
+  <button class="btn btn-danger btn-sm" onclick="showClearModal()">Vider la base de données</button>
+</div>
+
+</div>
+
+<script src="../js/style.js"></script>
+<script src="../js/dashboard-logic.js"></script>
+
+<!-- Modal Authentification -->
+<div class="modal-overlay" id="authModal">
+  <div class="modal">
+    <h3>Authentification requise</h3>
+    <p>Entrez le mot de passe administrateur pour vider la base.</p>
+    <div class="modal-field">
+      <label>Mot de passe</label>
+      <input type="password" id="authPassword" placeholder="••••••••"
+             onkeydown="if(event.key==='Enter') confirmAuth()">
+    </div>
+    <div id="authError" style="color:var(--red);font-size:11px;margin-top:4px"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeAuthModal()">Annuler</button>
+      <button class="btn btn-danger" onclick="confirmAuth()">Confirmer</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

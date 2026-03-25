@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DRS — Impact Service — NE</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<link rel="stylesheet" href="../css/style.css">
+<link rel="stylesheet" href="../css/style_claire.css">
+</head>
+<body class="theme-impact">
+
+<nav>
+  <a class="nav-logo" href="dashboard.html">
+    <img class="nav-logo-img" src="../assets/Orange_small_logo.png" alt="Orange">
+    <div class="nav-logo-name">DRS</div>
+  </a>
+  <div class="nav-links">
+    <a href="dashboard.html">Dashboard</a>
+    <a href="vswr.html">VSWR</a>
+    <a href="clock.html">Clock</a>
+    <a href="rtwp.html">RTWP</a>
+    <a href="env_alarms.html">ENV</a>
+    <a href="impact_service.html" class="active">Impact</a>
+    <a href="map.html">Carte</a>
+    <a href="ai_agent.html">AI Agent</a>
+  </div>
+  <div class="nav-right">
+    <span class="nav-time" id="navTime">—</span>
+    <a href="index.html" class="btn btn-ghost btn-sm">Déconnexion</a>
+  </div>
+</nav>
+
+<!-- FILTER BAR -->
+<div class="filter-bar">
+  <span class="fl">Statut :</span>
+  <div class="toggle-grp">
+    <button class="tg active" id="fAll"       onclick="setFilter('all')">Tous</button>
+    <button class="tg"        id="fCleared"   onclick="setFilter('cleared')">✓ Cleared</button>
+    <button class="tg"        id="fUncleared" onclick="setFilter('uncleared')">✗ Uncleared</button>
+  </div>
+  <span class="filter-active-badge" id="filterBadge"></span>
+  <button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="loadAll()">↻ Actualiser</button>
+</div>
+
+<div class="loading-bar" id="loadingBar"></div>
+
+<!-- HERO -->
+<div class="hero">
+  <div class="hero-eye">Impact Service / OSS</div>
+  <div class="hero-title">🔌 Impact Service — NE</div>
+  <div class="hero-sub">Équipements déconnectés OSS · cellules impactées · données MySQL temps réel</div>
+  <div class="hero-meta">
+    <span class="hbadge hb-live" id="dbBadge">MySQL</span>
+    <span style="font-size:11px;color:var(--muted);font-weight:300" id="lastUpd">—</span>
+    <span class="filter-info" id="filterInfo"></span>
+  </div>
+</div>
+
+<!-- KPIs -->
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-lbl">Total alarmes</div>
+    <div class="kpi-val" id="kTotal">—</div>
+    <div class="kpi-ts">Domaine Impact</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-lbl">Cleared</div>
+    <div class="kpi-val" id="kCleared">—</div>
+    <div class="kpi-ts">Alarmes effacées</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-lbl">Uncleared</div>
+    <div class="kpi-val" id="kUncleared">—</div>
+    <div class="kpi-ts">Alarmes actives</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-lbl">Taux d'effacement</div>
+    <div class="kpi-val" id="kRate">—</div>
+    <div class="kpi-ts">Global tous sites</div>
+  </div>
+</div>
+
+<!-- GRAPHIQUES -->
+<div class="sec">
+  <div class="sec-title">Graphiques — Impact</div>
+  <div class="sec-sub">Cliquez pour zoomer · Données filtrées par statut</div>
+</div>
+
+<div class="cg2">
+  <div class="cb" onclick="toggleZoom(this)">
+    <div class="cb-tip">🔍 Zoom</div>
+    <div class="cb-title">Top 10 sites — Répartition</div>
+    <div class="cb-sub">Volume total par site · les 10 plus touchés</div>
+    <div class="cw"><canvas id="cDonut"></canvas></div>
+  </div>
+  <div class="cb" onclick="toggleZoom(this)">
+    <div class="cb-tip">🔍 Zoom</div>
+    <div class="cb-title">Cleared vs Uncleared</div>
+    <div class="cb-sub">Statut par site — Top 10</div>
+    <div class="cw"><canvas id="cBar"></canvas></div>
+  </div>
+</div>
+<div class="cg2">
+  <div class="cb" onclick="toggleZoom(this)">
+    <div class="cb-tip">🔍 Zoom</div>
+    <div class="cb-title">Sévérité des alarmes</div>
+    <div class="cb-sub">Critical · Major · Minor · Warning</div>
+    <div class="cw"><canvas id="cSev"></canvas></div>
+  </div>
+  <div class="cb" onclick="toggleZoom(this)">
+    <div class="cb-tip">🔍 Zoom</div>
+    <div class="cb-title">Taux d'effacement (%)</div>
+    <div class="cb-sub">Par site — Top 10</div>
+    <div class="cw"><canvas id="cRate"></canvas></div>
+  </div>
+</div>
+
+<!-- SITES TABLE -->
+<div class="sec">
+  <div class="sec-title">Sites affectés — Impact</div>
+  <div class="sec-sub">Cliquez sur un site pour voir ses alarmes détaillées</div>
+</div>
+
+<div class="sites-section">
+  <div class="sites-box">
+    <div class="sites-toolbar">
+      <div class="sites-title">Tous les sites infectés</div>
+      <input class="search-input" id="siteSearch" placeholder="🔍 Rechercher un site…" oninput="filterSites()">
+      <span class="sites-count" id="sitesCount">—</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="sites-table">
+        <thead>
+          <tr>
+            <th style="width:40px">#</th>
+            <th>Site / Source</th>
+            <th style="width:90px">Total</th>
+            <th style="width:90px">Cleared</th>
+            <th style="width:90px">Uncleared</th>
+            <th style="width:90px">Taux</th>
+            <th style="width:80px">Statut</th>
+          </tr>
+        </thead>
+        <tbody id="sitesBody">
+          <tr><td colspan="7" style="text-align:center;padding:28px;color:var(--muted)">Chargement…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pagination" id="pagination"></div>
+  </div>
+</div>
+
+<!-- DETAIL PANEL -->
+<div class="detail-overlay" id="detailOverlay" onclick="closeDetail()"></div>
+<div class="detail-panel" id="detailPanel">
+  <div class="dp-header">
+    <div>
+      <div class="dp-site" id="dpSiteName">—</div>
+      <div class="dp-meta">🔌 <span id="dpDomain">Impact</span></div>
+    </div>
+    <button class="dp-close" onclick="closeDetail()">✕ Fermer</button>
+  </div>
+  <div class="dp-kpis">
+    <div class="dp-kpi">
+      <div class="dp-kpi-lbl">Total</div>
+      <div class="dp-kpi-val" id="dpTotal">—</div>
+    </div>
+    <div class="dp-kpi">
+      <div class="dp-kpi-lbl">Cleared</div>
+      <div class="dp-kpi-val" style="color:var(--green)" id="dpCleared">—</div>
+    </div>
+    <div class="dp-kpi">
+      <div class="dp-kpi-lbl">Uncleared</div>
+      <div class="dp-kpi-val" style="color:var(--red)" id="dpUncleared">—</div>
+    </div>
+  </div>
+  <div class="dp-body" id="dpBody">
+    <div class="dp-empty">Sélectionnez un site dans le tableau</div>
+  </div>
+</div>
+
+<footer>DRS 003 — Impact · Support Radio et Transmission FH · Orange Tunisie</footer>
+<div id="toast"></div>
+<div class="zoom-bg" id="zoomBg" onclick="closeZoom()"></div>
+
+<script>
+const DOMAIN       = "Impact Service";
+const DOMAIN_TITLE = "Impact";
+</script>
+<script src="../js/domain-page.js"></script>
+</body>
+</html>

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DRS — Authentification</title>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+  <link href="../css/style.css" rel="stylesheet">
+  <link rel="stylesheet" href="../css/style_claire.css">
+</head>
+<body>
+  <div class="bg-canvas"><div class="orb orb-1"></div><div class="orb orb-2"></div></div>
+  <div class="grid-bg"></div>
+  <div class="card">
+    <div class="brand">
+      <img src="../assets/Orange_small_logo.png" alt="Orange" style="width:40px;height:40px;border-radius:10px;object-fit:contain">
+      <div><div class="brand-name">DRS</div><div class="brand-sub">Orange Tunisie</div></div>
+    </div>
+    <div class="eyebrow">Accès sécurisé</div>
+    <div class="title">CONNEXION <span>SYSTÈME</span></div>
+    <div class="subtitle">Support Radio et Transmission FH — DRS</div>
+    <div class="alert" id="alertBox"></div>
+    <form onsubmit="handleLogin(event)" autocomplete="off">
+      <div class="field">
+        <label>Identifiant</label>
+        <div class="input-wrap">
+          <input type="text" id="username" placeholder="votre.identifiant" required spellcheck="false">
+          <span class="input-icon">▸</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>Mot de passe</label>
+        <div class="input-wrap">
+          <input type="password" id="password" placeholder="••••••••••" required>
+          <span class="input-icon" id="eyeIcon" onclick="togglePwd()" title="Afficher">◉</span>
+        </div>
+      </div>
+      <div class="extras"><a href="#" class="forgot" onclick="showForgot(event)">Mot de passe oublié ?</a></div>
+      <button type="submit" class="btn-login" id="btnLogin">
+        <div class="btn-inner"><span id="btnTxt">ACCÉDER AU SYSTÈME</span><div class="spinner" id="spinner"></div></div>
+      </button>
+    </form>
+    <div class="divider"><span>état du système</span></div>
+    <div class="status"><div class="s-dot ping" id="sDot"></div><div class="s-text" id="sText">Vérification backend…</div></div>
+    <div class="chips">
+      <span class="chip">VSWR</span><span class="chip">Clock</span><span class="chip">RTWP</span>
+      <span class="chip">ENV</span><span class="chip">Impact</span><span class="chip">Carte</span>
+    </div>
+  </div>
+  <script>
+  function togglePwd(){const p=document.getElementById('password'),e=document.getElementById('eyeIcon');p.type=p.type==='password'?'text':'password';e.textContent=p.type==='password'?'◉':'◎'}
+  function showForgot(e){e.preventDefault();showAlert('Contactez votre administrateur DRS pour réinitialiser votre mot de passe.','success')}
+  function showAlert(msg,type){const a=document.getElementById('alertBox');a.textContent=msg;a.className='alert '+type}
+  function handleLogin(e){
+    e.preventDefault();
+    const u=document.getElementById('username').value.trim(),p=document.getElementById('password').value;
+    const btn=document.getElementById('btnLogin'),sp=document.getElementById('spinner'),txt=document.getElementById('btnTxt');
+    btn.classList.add('loading');sp.classList.add('show');txt.textContent='Connexion…';
+    setTimeout(()=>{
+      if(u==='admin'&&p==='admin'){showAlert('Connexion réussie — redirection…','success');setTimeout(()=>{window.location.href='dashboard.html'},800)}
+      else{showAlert('Identifiants incorrects. Réessayez.','error');btn.classList.remove('loading');sp.classList.remove('show');txt.textContent='ACCÉDER AU SYSTÈME'}
+    },1000)
+  }
+  (async()=>{const dot=document.getElementById('sDot'),txt=document.getElementById('sText');try{const r=await fetch('http://localhost:5000/api/status',{signal:AbortSignal.timeout(3000)});if(r.ok){dot.className='s-dot ok';txt.textContent='Backend connecté — MySQL OK'}else throw 0}catch{dot.className='s-dot err';txt.textContent='Backend hors ligne — mode démo actif'}})();
+  </script>
+</body>
+</html>

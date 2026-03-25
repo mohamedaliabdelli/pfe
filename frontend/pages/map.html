@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DRS — Carte Sites</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<link rel="stylesheet" href="../css/style.css">
+<link rel="stylesheet" href="../css/style_claire.css">
+<style>
+body{overflow:hidden}
+.map-layout{display:flex;height:calc(100vh - var(--nav-h) - 44px)}
+.map-sidebar{width:280px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;flex-shrink:0}
+.map-sidebar-top{padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface2)}
+.map-sidebar-title{font-weight:700;font-size:12px;margin-bottom:7px}
+.map-search{padding:5px 9px;background:var(--surface);border:1px solid var(--border);border-radius:7px;color:var(--text);font-size:11px;width:100%;font-family:'Roboto',sans-serif;outline:none;margin-bottom:7px}
+.map-search:focus{border-color:var(--blue)}
+.map-filters{display:flex;gap:4px;flex-wrap:wrap}
+.mf-btn{padding:3px 9px;border-radius:14px;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:10px;font-weight:500;cursor:pointer;transition:all .15s;font-family:'Roboto',sans-serif}
+.mf-btn.active,.mf-btn:hover{border-color:var(--blue);color:var(--blue)}
+.mf-btn.active{background:rgba(10,132,255,.12);font-weight:700}
+.map-list-count{font-size:10px;color:var(--muted);padding:6px 12px;border-bottom:1px solid var(--border2)}
+.map-list{flex:1;overflow-y:auto}
+.map-item{padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--border2);transition:background .15s}
+.map-item:hover{background:var(--surface2)}
+.map-item.sel{background:rgba(10,132,255,.1);border-left:3px solid var(--blue)}
+.map-item-name{font-size:12px;font-weight:600}
+.map-item-meta{font-size:10px;color:var(--muted);margin-top:2px}
+.dot-r{width:6px;height:6px;border-radius:50%;background:var(--red);display:inline-block;vertical-align:middle}
+.dot-g{width:6px;height:6px;border-radius:50%;background:var(--green);display:inline-block;vertical-align:middle}
+#leaflet-map{flex:1}
+.leaflet-popup-content-wrapper{background:var(--surface)!important;color:var(--text)!important;border:1px solid var(--border)!important;border-radius:10px!important;box-shadow:0 8px 24px rgba(0,0,0,.6)!important}
+.leaflet-popup-tip{background:var(--surface)!important}
+.leaflet-popup-content{margin:10px 14px!important;font-family:'Roboto',sans-serif!important;min-width:200px}
+.pp-name{font-weight:700;font-size:13px;margin-bottom:3px}
+.pp-meta{font-size:11px;color:rgba(255,255,255,.5);margin-bottom:6px}
+.pp-stats{display:flex;gap:8px;font-size:11px;margin-bottom:7px}
+.pp-btn{display:block;width:100%;padding:6px;background:var(--blue);color:#fff;border:none;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Roboto',sans-serif;text-align:center}
+.pp-doms{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px}
+.pp-dom{font-size:9px;font-weight:700;padding:2px 6px;border-radius:4px;text-transform:uppercase}
+.detail-overlay{display:none;position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.6);backdrop-filter:blur(4px)}
+.detail-overlay.show{display:block}
+.detail-panel{position:fixed;right:0;top:0;bottom:0;z-index:301;width:min(540px,100vw);background:var(--surface);border-left:1px solid var(--border);display:flex;flex-direction:column;transform:translateX(100%);transition:transform .3s cubic-bezier(.22,1,.36,1)}
+.detail-panel.show{transform:translateX(0)}
+.dp-header{padding:16px 18px;border-bottom:1px solid var(--border);background:var(--surface2);display:flex;align-items:flex-start;gap:12px}
+.dp-site{font-weight:900;font-size:15px}
+.dp-meta-txt{font-size:11px;color:var(--muted);margin-top:2px}
+.dp-close{margin-left:auto;background:rgba(255,255,255,.07);border:1px solid var(--border);border-radius:7px;padding:5px 9px;color:var(--muted);cursor:pointer;font-size:12px;font-family:'Roboto',sans-serif}
+.dp-kpis{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--border)}
+.dp-kpi{padding:9px 12px;border-right:1px solid var(--border);text-align:center}
+.dp-kpi:last-child{border-right:none}
+.dp-kpi-lbl{font-size:9px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);font-weight:500}
+.dp-kpi-val{font-weight:900;font-size:16px;margin-top:2px;color:var(--blue)}
+.dp-body{flex:1;overflow-y:auto;padding:14px}
+.dp-dom-title{font-size:9px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);font-weight:700;margin-bottom:8px;margin-top:12px;display:flex;align-items:center;gap:7px}
+.dp-dom-title::after{content:'';flex:1;height:1px;background:var(--border)}
+.alist{display:flex;flex-direction:column;gap:5px;margin-bottom:4px}
+.acard{background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:9px 11px;border-left:3px solid #888}
+.acard-name{font-weight:600;font-size:11px;margin-bottom:3px}
+.acard-meta{display:flex;gap:5px;flex-wrap:wrap}
+.acard-row{font-size:10px;color:var(--muted);margin-top:3px}
+.acard-row strong{color:var(--text);font-weight:500}
+.dp-empty{text-align:center;padding:28px;color:var(--muted);font-size:12px}
+</style>
+</head>
+<body class="theme-map" style="--domain-color:var(--blue)">
+<nav>
+  <a class="nav-logo" href="dashboard.html"><img class="nav-logo-img" src="../assets/Orange_small_logo.png" alt="Orange"><div class="nav-logo-name">DRS</div></a>
+  <div class="nav-links">
+    <a href="dashboard.html">Dashboard</a>
+    <a href="vswr.html">VSWR</a><a href="clock.html">Clock</a>
+    <a href="rtwp.html">RTWP</a><a href="env_alarms.html">ENV</a>
+    <a href="impact_service.html">Impact</a>
+    <a href="map.html" class="active">Carte</a>
+    <a href="ai_agent.html">AI Agent</a>
+  </div>
+  <div class="nav-right">
+    <span class="nav-time" id="navTime">—</span>
+    <a href="index.html" class="btn btn-ghost btn-sm">Déconnexion</a>
+    <span id="sbInfo" style="font-size:10px;color:var(--muted)">—</span>
+  </div>
+</nav>
+
+<div class="filter-bar" style="--domain-color:var(--blue)">
+  <span class="fl">Statut :</span>
+  <div class="toggle-grp">
+    <button class="tg active" id="fAll" onclick="setFilter('all')">Tous</button>
+    <button class="tg" id="fCleared" onclick="setFilter('cleared')">✓ Cleared</button>
+    <button class="tg" id="fUncleared" onclick="setFilter('uncleared')">✗ Uncleared</button>
+  </div>
+  <span class="filter-active-badge" id="filterBadge"></span>
+</div>
+
+<div class="map-layout">
+  <div class="map-sidebar">
+    <div class="map-sidebar-top">
+      <div class="map-sidebar-title">🗺 Sites réseau</div>
+      <input class="map-search" id="mapSearch" placeholder="🔍 Rechercher un site…" oninput="applyFilters()">
+      <div class="map-filters">
+        <button class="mf-btn active" onclick="setMapFilter('all',this)">Tous</button>
+        <button class="mf-btn" onclick="setMapFilter('uncleared',this)">🔴 Actives</button>
+        <button class="mf-btn" onclick="setMapFilter('VSWR',this)">VSWR</button>
+        <button class="mf-btn" onclick="setMapFilter('Clock',this)">Clock</button>
+        <button class="mf-btn" onclick="setMapFilter('RTWP',this)">RTWP</button>
+        <button class="mf-btn" onclick="setMapFilter('ENV',this)">ENV</button>
+        <button class="mf-btn" onclick="setMapFilter('Impact',this)">Impact</button>
+      </div>
+    </div>
+    <div class="map-list-count" id="mapListCount">Chargement…</div>
+    <div class="map-list" id="mapList"></div>
+  </div>
+  <div id="leaflet-map"></div>
+</div>
+
+<div class="detail-overlay" id="detailOverlay" onclick="closeDetail()"></div>
+<div class="detail-panel" id="detailPanel">
+  <div class="dp-header">
+    <div><div class="dp-site" id="dpName">—</div><div class="dp-meta-txt" id="dpCity">—</div></div>
+    <button class="dp-close" onclick="closeDetail()">✕</button>
+  </div>
+  <div class="dp-kpis">
+    <div class="dp-kpi"><div class="dp-kpi-lbl">Total</div><div class="dp-kpi-val" id="dpT">—</div></div>
+    <div class="dp-kpi"><div class="dp-kpi-lbl">Cleared</div><div class="dp-kpi-val" style="color:var(--green)" id="dpC">—</div></div>
+    <div class="dp-kpi"><div class="dp-kpi-lbl">Uncleared</div><div class="dp-kpi-val" style="color:var(--red)" id="dpU">—</div></div>
+    <div class="dp-kpi"><div class="dp-kpi-lbl">Taux</div><div class="dp-kpi-val" id="dpR">—</div></div>
+  </div>
+  <div class="dp-body" id="dpBody"><div class="dp-empty">Cliquez sur un site</div></div>
+</div>
+<div id="toast"></div>
+
+<script>
+const API=(location.port==='5500'||location.port==='5501'||location.protocol==='file:')?'http://localhost:5000':'';
+const DC={VSWR:'#FF7900',Clock:'#0a84ff',RTWP:'#34c759',ENV:'#ff9f0a','Impact Service':'#bf5af2'};
+const DP={VSWR:'vswr.html',Clock:'clock.html',RTWP:'rtwp.html',ENV:'env_alarms.html','Impact Service':'impact_service.html'};
+const SC={critical:'badge-sev-critical',major:'badge-sev-major',minor:'badge-sev-minor',warning:'badge-sev-warning'};
+const RC={TUN:[36.806,10.181],ARI:[36.864,10.192],MAN:[36.803,10.003],BIZ:[37.274,9.874],BEJ:[36.732,9.181],JEN:[36.501,8.784],NAB:[36.455,10.735],SOU:[35.828,10.637],MON:[36.459,10.736],SFA:[34.740,10.762],SBO:[34.740,10.762],MAH:[35.500,11.059],KAI:[35.677,9.998],KEF:[36.182,8.713],KAS:[35.167,8.834],GAB:[33.881,10.002],GAF:[34.420,8.782],TOZ:[33.916,8.134],SIL:[33.052,8.801],TAT:[32.930,8.133],MED:[35.765,10.812],ZAG:[33.497,11.112],KEB:[37.006,9.070],BAR:[36.715,10.581]};
+const RNCITY={TUN:'Tunis',ARI:'Ariana',MAN:'Manouba',BIZ:'Bizerte',BEJ:'Béja',JEN:'Jendouba',NAB:'Nabeul',SOU:'Sousse',MON:'Monastir',SFA:'Sfax',SBO:'Sfax',MAH:'Mahdia',KAI:'Kairouan',KEF:'Le Kef',KAS:'Kasserine',GAB:'Gabès',GAF:'Gafsa',TOZ:'Tozeur',SIL:'Sidi Bouzid',TAT:'Tataouine',MED:'Medenine',ZAG:'Zarzis',KEB:'Kébili',BAR:'Barraket Essahel'};
+
+let allSites=[],visible=[],mapFilter='all',statusFilter='all',markers={},map;
+
+function geoSite(name){
+  const reg=(name.split('_')[0]||'').toUpperCase();
+  const b=RC[reg]||[34.0,9.5];
+  let h=0;for(let i=0;i<name.length;i++)h=(h*31+name.charCodeAt(i))&0xFFFFFF;
+  return[+(b[0]+((h&0xFFF)/0xFFF-.5)*.05).toFixed(5),+(b[1]+(((h>>12)&0xFFF)/0xFFF-.5)*.05).toFixed(5)];
+}
+function cityOf(name){return RNCITY[(name.split('_')[0]||'').toUpperCase()]||'Tunisie';}
+
+function initMap(){
+  map=L.map('leaflet-map',{center:[34.0,9.0],zoom:7});
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{attribution:'© OpenStreetMap © CARTO',maxZoom:19}).addTo(map);
+}
+
+function renderMarkers(){
+  Object.values(markers).forEach(m=>map.removeLayer(m));markers={};
+  visible.forEach(s=>{
+    if(!s.lat||!s.lon)return;
+    const col=s.uncleared>0?'#ff3b30':'#34c759',sz=s.uncleared>0?14:9;
+    const m=L.marker([s.lat,s.lon],{icon:L.divIcon({className:'',html:`<div style="width:${sz}px;height:${sz}px;border-radius:50%;background:${col};border:2px solid rgba(255,255,255,.25);${s.uncleared>0?`box-shadow:0 0 8px ${col}88;`:''}"></div>`,iconSize:[sz,sz],iconAnchor:[sz/2,sz/2]})});
+    const doms=Object.keys(s.domains||{}).map(d=>`<span class="pp-dom" style="background:${DC[d]||'#888'}22;color:${DC[d]||'#888'};border:1px solid ${DC[d]||'#888'}44">${d}</span>`).join('');
+    m.bindPopup(`<div><div class="pp-name">${s.site}</div><div class="pp-meta">📍 ${s.city} · ${s.region}</div><div class="pp-doms">${doms}</div><div class="pp-stats"><span>Total: <strong>${s.total}</strong></span><span style="color:#34c759">✓ ${s.cleared}</span><span style="color:#ff3b30">✗ ${s.uncleared}</span><span>${s.rate}%</span></div><button class="pp-btn" onclick="openDetail('${s.site.replace(/'/g,'&#39;')}')">Voir alarmes →</button></div>`,{maxWidth:260});
+    m.on('click',()=>hlList(s.site));
+    m.addTo(map);markers[s.site]=m;
+  });
+}
+
+function renderList(){
+  const el=document.getElementById('mapList'),co=document.getElementById('mapListCount');
+  co.textContent=`${visible.length.toLocaleString('fr-FR')} site(s)`;
+  el.innerHTML=visible.map(s=>`<div class="map-item" id="li-${CSS.escape(s.site)}" onclick="openDetail('${s.site.replace(/'/g,'&#39;')}')">
+    <div class="map-item-name">${s.site}</div>
+    <div class="map-item-meta"><span class="dot-${s.uncleared>0?'r':'g'}"></span> ${s.uncleared} active(s) · ${s.total} total · ${s.rate}%</div>
+  </div>`).join('');
+  const unc=allSites.filter(x=>x.uncleared>0).length;
+  document.getElementById('sbInfo').textContent=`🔴 ${unc} · ✅ ${allSites.length-unc} · Total: ${allSites.length}`;
+}
+
+function hlList(site){document.querySelectorAll('.map-item').forEach(e=>e.classList.remove('sel'));const e=document.getElementById('li-'+CSS.escape(site));if(e){e.classList.add('sel');e.scrollIntoView({block:'nearest'});}}
+
+function setFilter(f){
+  statusFilter=f;
+  ['fAll','fCleared','fUncleared'].forEach(id=>document.getElementById(id)?.classList.remove('active'));
+  document.getElementById({all:'fAll',cleared:'fCleared',uncleared:'fUncleared'}[f])?.classList.add('active');
+  const b=document.getElementById('filterBadge');b.textContent=f==='all'?'':f==='cleared'?'✓ Cleared':'✗ Uncleared';b.classList.toggle('show',f!=='all');
+  applyFilters();
+}
+function setMapFilter(f,el){mapFilter=f;document.querySelectorAll('.mf-btn').forEach(b=>b.classList.remove('active'));el.classList.add('active');applyFilters();}
+function applyFilters(){
+  const q=(document.getElementById('mapSearch')?.value||'').toLowerCase();
+  visible=allSites.filter(s=>{
+    if(statusFilter==='cleared'&&s.uncleared>0)return false;
+    if(statusFilter==='uncleared'&&s.uncleared===0)return false;
+    if(mapFilter==='uncleared'&&s.uncleared===0)return false;
+    if(['VSWR','Clock','RTWP','ENV','Impact'].includes(mapFilter)){const d=mapFilter==='Impact'?'Impact Service':mapFilter;if(!s.domains||!s.domains[d])return false;}
+    if(q&&!s.site.toLowerCase().includes(q)&&!(s.city||'').toLowerCase().includes(q))return false;
+    return true;
+  });
+  renderMarkers();renderList();
+}
+
+async function openDetail(site){
+  const s=allSites.find(x=>x.site===site);if(!s)return;
+  document.getElementById('dpName').textContent=site;
+  document.getElementById('dpCity').textContent=`📍 ${s.city} · ${s.region}`;
+  document.getElementById('dpT').textContent=s.total;
+  document.getElementById('dpC').textContent=s.cleared;
+  document.getElementById('dpU').textContent=s.uncleared;
+  document.getElementById('dpR').textContent=s.rate+'%';
+  document.getElementById('dpBody').innerHTML='<div class="dp-empty" style="animation:ping 1s infinite">Chargement…</div>';
+  document.getElementById('detailOverlay').classList.add('show');
+  document.getElementById('detailPanel').classList.add('show');
+  hlList(site);
+  if(markers[site]){map.setView([s.lat,s.lon],14,{animate:true});markers[site].openPopup();}
+
+  const doms=Object.keys(s.domains||{});
+  if(!doms.length){document.getElementById('dpBody').innerHTML='<div class="dp-empty">Aucune alarme</div>';return;}
+
+  try{
+    const results=await Promise.all(doms.map(d=>fetch(API+`/api/site-alarms?domain=${encodeURIComponent(d)}&site=${encodeURIComponent(site)}`).then(r=>r.json()).then(x=>({domain:d,alarms:x.alarms||[]})).catch(()=>({domain:d,alarms:[]}))));
+    let html='';
+    for(const r of results){
+      if(!r.alarms.length)continue;
+      const dc2=DC[r.domain]||'#888',pg=DP[r.domain]||'#';
+      html+=`<div class="dp-dom-title" style="color:${dc2}">${r.domain} (${r.alarms.length}) <a href="${pg}" style="color:${dc2};font-size:9px;font-weight:600;text-decoration:none;margin-left:auto">Voir page →</a></div>`;
+      html+=`<div class="alist">`;
+      html+=r.alarms.slice(0,40).map(a=>{
+        const sev=(a.severity||'').toLowerCase(),scls=SC[sev]||'badge-mu',iscl=(a.clearance_status||'').toLowerCase()==='cleared';
+        return `<div class="acard" style="border-left-color:${dc2}">
+          <div class="acard-name">${a.name||'—'}</div>
+          <div class="acard-meta"><span class="badge ${scls}">${a.severity||'—'}</span><span class="badge ${iscl?'badge-ok':'badge-ko'}">${iscl?'Cleared':'Uncleared'}</span>${a.occurrence_times&&parseInt(a.occurrence_times)>1?`<span class="badge badge-sev-warning">×${a.occurrence_times}</span>`:''}</div>
+          <div class="acard-row"><strong>Type:</strong> ${a.alarm_type||'—'}${a.cell_name?` · <strong>Cell:</strong> ${a.cell_name}`:''}</div>
+          ${a.first_occurred?`<div class="acard-row"><strong>Début:</strong> ${a.first_occurred}${a.cleared_on?' · <strong>Effacée:</strong> '+a.cleared_on:''}</div>`:''}
+        </div>`;
+      }).join('');
+      html+=`</div>`;
+    }
+    document.getElementById('dpBody').innerHTML=html||'<div class="dp-empty">Aucune alarme</div>';
+  }catch(e){document.getElementById('dpBody').innerHTML=`<div class="dp-empty">❌ ${e.message}</div>`;}
+}
+
+function closeDetail(){document.getElementById('detailOverlay').classList.remove('show');document.getElementById('detailPanel').classList.remove('show');document.querySelectorAll('.map-item').forEach(e=>e.classList.remove('sel'));}
+
+async function loadSites(){
+  const domains=['VSWR','Clock','RTWP','ENV','Impact Service'];
+  const res=await Promise.all(domains.map(d=>fetch(API+`/api/sites?domain=${encodeURIComponent(d)}&status=all`).then(r=>r.json()).then(x=>({domain:d,sites:x.sites||[]})).catch(()=>({domain:d,sites:[]}))));
+  const sm={};
+  for(const {domain,sites} of res)for(const s of sites){
+    if(!sm[s.site])sm[s.site]={site:s.site,total:0,cleared:0,uncleared:0,domains:{}};
+    sm[s.site].total+=s.total;sm[s.site].cleared+=s.cleared;sm[s.site].uncleared+=s.uncleared;
+    sm[s.site].domains[domain]={total:s.total,cleared:s.cleared,uncleared:s.uncleared};
+  }
+  allSites=Object.values(sm).map(s=>{
+    const [lat,lon]=geoSite(s.site);
+    return{...s,lat,lon,city:cityOf(s.site),region:s.site.split('_')[0],rate:s.total>0?Math.round(s.cleared/s.total*100):0};
+  }).sort((a,b)=>b.uncleared-a.uncleared);
+  visible=[...allSites];renderMarkers();renderList();
+  const p=new URLSearchParams(location.search).get('site');
+  if(p&&sm[p])setTimeout(()=>openDetail(p),400);
+}
+
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDetail();});
+setInterval(()=>{const e=document.getElementById('navTime');if(e)e.textContent=new Date().toLocaleTimeString('fr-FR');},1000);
+window.addEventListener('DOMContentLoaded',()=>{document.getElementById('navTime').textContent=new Date().toLocaleTimeString('fr-FR');initMap();loadSites();});
+</script>
+</body>
+</html>
