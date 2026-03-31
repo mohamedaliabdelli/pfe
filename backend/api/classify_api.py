@@ -1,13 +1,13 @@
-from classifier import get_classifier, enrich_from_file, reset_classifier, DOMAIN_KNOWLEDGE
-import os
-import sys
+# isort: skip_file
+from ml.classifier import get_classifier, enrich_from_file, reset_classifier, DOMAIN_KNOWLEDGE
 import openpyxl
-import pymysql
+from pymongo import MongoClient
 from flask import Blueprint, request, jsonify, current_app
 from datetime import datetime
-
-sys.path.insert(0, os.path.abspath(os.path.join(
-    os.path.dirname(__file__), '..', '..', 'ml')))
+import os
+import sys
+sys.path.insert(0, os.path.abspath(
+    os.path.join(os.path.dirname(__file__), '..')))
 
 classify_bp = Blueprint('classify', __name__)
 
@@ -19,8 +19,6 @@ DOMAIN_TABLE = {
     "Impact Service": "impact_service",
 }
 
-# ── Conversion date ──────────────────────────────────────
-
 
 def parse_date(val):
     if not val:
@@ -31,7 +29,7 @@ def parse_date(val):
     if not s or s in ('-', 'None', ''):
         return None
     for fmt in (
-        '%d/%m/%Y %H:%M:%S',   # format Orange Tunisie
+        '%d/%m/%Y %H:%M:%S',
         '%d/%m/%Y %H:%M',
         '%Y-%m-%d %H:%M:%S',
         '%Y-%m-%dT%H:%M:%S',
@@ -44,8 +42,6 @@ def parse_date(val):
             pass
     return None
 
-# ── Lecture fichier Excel ────────────────────────────────
-
 
 def read_alarm_file(filepath):
     wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
@@ -53,7 +49,6 @@ def read_alarm_file(filepath):
     headers = None
     header_row = 6
 
-    # Chercher la ligne qui contient Severity et Name
     for i, row in enumerate(ws.iter_rows(min_row=1, max_row=15, values_only=True)):
         vals = [str(v).strip() if v else '' for v in row]
         if 'Severity' in vals and 'Name' in vals:
@@ -65,7 +60,6 @@ def read_alarm_file(filepath):
         wb.close()
         return []
 
-    # Index des colonnes avec strip pour eviter les espaces
     col = {}
     for i, h in enumerate(headers):
         col[h.strip()] = i
@@ -88,11 +82,9 @@ def read_alarm_file(filepath):
     for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
         if not any(row):
             continue
-
         name = get(row, 'Name')
         if not name:
             continue
-
         alarm = {
             'severity':               get(row, 'Severity'),
             'alarm_source':           get(row, 'Alarm Source'),
@@ -120,85 +112,45 @@ def read_alarm_file(filepath):
     wb.close()
     return rows
 
-# ── Connexion MySQL ──────────────────────────────────────
-
 
 def get_db():
-    cfg = current_app.config.get('DB', {})
-    return pymysql.connect(
-        host=cfg.get('host', 'localhost'),
-        port=int(cfg.get('port', 3306)),
-        user=cfg.get('user', 'root'),
-        password=cfg.get('password', ''),
-        database=cfg.get('database', 'incidents_reseau'),
-        charset='utf8mb4',
-        cursorclass=pymysql.cursors.DictCursor
-    )
-
-# ── Insertion MySQL ──────────────────────────────────────
+    return current_app.config.get('DB')
 
 
-def insert_alarms(conn, table, alarms):
+def insert_alarms(db, table, alarms):
     if not alarms:
         return 0, 0
-    inserted = 0
-    errors = 0
-
-    sql = (
-        "INSERT INTO `" + table + "` ("
-        "severity, alarm_source, name, last_occurred, cleared_on, "
-        "first_occurred, location_information, comment, mo_name, "
-        "occurrence_times, alarm_id, clearance_status, rru_name, "
-        "bbu_name, rf_site_name, cell_name, ne_type, alarm_type, "
-        "additional_information, source_system"
-        ") VALUES ("
-        "%(severity)s, %(alarm_source)s, %(name)s, %(last_occurred)s, "
-        "%(cleared_on)s, %(first_occurred)s, %(location_information)s, "
-        "%(comment)s, %(mo_name)s, %(occurrence_times)s, %(alarm_id)s, "
-        "%(clearance_status)s, %(rru_name)s, %(bbu_name)s, "
-        "%(rf_site_name)s, %(cell_name)s, %(ne_type)s, %(alarm_type)s, "
-        "%(additional_information)s, %(source_system)s)"
-    )
-
-    with conn.cursor() as cur:
-        for alarm in alarms:
-            try:
-                cur.execute(sql, alarm)
-                inserted += 1
-            except Exception as e:
-                print(f"[ERREUR INSERT] {table} : {e}")
-                print(
-                    f"[DATA] name={alarm.get('name')} first={alarm.get('first_occurred')}")
-                errors += 1
-
-    conn.commit()
-    return inserted, errors
-
-# ── Log import — utilise les vraies colonnes de import_history ──
-
-
-def log_import(conn, filename, domain, rows_read, rows_inserted, rows_error, status):
     try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO import_history "
-                "(file_name, domain, db_table, rows_read, rows_inserted, status, imported_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (
-                    filename,
-                    domain,
-                    DOMAIN_TABLE.get(domain, 'AUTO'),
-                    rows_read,
-                    rows_inserted,
-                    'success' if rows_error == 0 else 'partial',
-                    datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                )
-            )
-        conn.commit()
+        docs = []
+        for a in alarms:
+            doc = a.copy()
+            if '_confidence' in doc:
+                del doc['_confidence']
+            docs.append(doc)
+        res = db[table].insert_many(docs, ordered=False)
+        inserted = len(res.inserted_ids)
+        errors = len(docs) - inserted
+        return inserted, errors
+    except Exception as e:
+        if hasattr(e, 'details') and 'nInserted' in e.details:
+            ins = e.details['nInserted']
+            return ins, len(alarms) - ins
+        return 0, len(alarms)
+
+
+def log_import(db, filename, domain, rows_read, rows_inserted, rows_error, status):
+    try:
+        db.import_history.insert_one({
+            'file_name':      filename,
+            'domain':         domain,
+            'db_table':       DOMAIN_TABLE.get(domain, 'AUTO'),
+            'rows_read':      rows_read,
+            'rows_inserted':  rows_inserted,
+            'status':         'success' if rows_error == 0 else 'partial',
+            'imported_at':    datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        })
     except Exception as e:
         print(f"[ERREUR LOG] {e}")
-
-# ── ROUTE : Classification automatique ──────────────────
 
 
 @classify_bp.route('/api/classify', methods=['POST'])
@@ -234,7 +186,7 @@ def classify_file():
             if domain in by_domain:
                 by_domain[domain].append(alarm)
 
-        conn = get_db()
+        db = get_db()
         results = []
         total_inserted = 0
         total_errors = 0
@@ -243,7 +195,7 @@ def classify_file():
             if not domain_alarms:
                 continue
             table = DOMAIN_TABLE[domain]
-            ins, err = insert_alarms(conn, table, domain_alarms)
+            ins, err = insert_alarms(db, table, domain_alarms)
             total_inserted += ins
             total_errors += err
             avg_conf = round(
@@ -258,23 +210,18 @@ def classify_file():
                 'errors':   err,
                 'avg_conf': avg_conf,
             })
-            # Log par domaine
-            log_import(conn, f.filename, domain,
+            log_import(db, f.filename, domain,
                        len(domain_alarms), ins, err,
                        'success' if err == 0 else 'partial')
 
-        conn.close()
-
-        res = {
+        return jsonify({
             'status':        'ok',
             'message':       str(total_inserted) + ' alarmes importees',
             'rows_total':    len(alarms),
             'rows_inserted': total_inserted,
             'rows_error':    total_errors,
             'by_domain':     results,
-        }
-        print(f"<<< 200 OK: {total_inserted} rows inserted")
-        return jsonify(res)
+        })
 
     except Exception as e:
         import traceback
@@ -283,8 +230,6 @@ def classify_file():
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
-
-# ── ROUTE : Enrichissement ───────────────────────────────
 
 
 @classify_bp.route('/api/train', methods=['POST'])
@@ -316,8 +261,6 @@ def train_domain():
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
-
-# ── ROUTE : Statut ───────────────────────────────────────
 
 
 @classify_bp.route('/api/classify/status', methods=['GET'])

@@ -1,5 +1,8 @@
 """
-ml/predictor.py — Chargement et utilisation du modèle par Flask
+Interface entre Flask et le modèle entraîné.
+Charge le modèle en cache, fournit une fonction de prédiction
+(predict) et permet d’ajouter de nouveaux exemples d’entraînement
+(training_data.csv) pour ré-entraînement ultérieur.
 """
 import os
 import numpy as np

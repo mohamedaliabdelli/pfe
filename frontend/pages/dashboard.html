@@ -1,15 +1,14 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DRS — Dashboard</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="../css/style.css">
-  <link rel="stylesheet" href="../css/style_claire.css">
-
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DRS - Dashboard VSWR Clock RTWP ENV Impact</title>
+    
+    <!-- Styles -->
+    <link rel="stylesheet" href="/css/style.css">
+    <!-- Ajoutez ici vos autres CSS si nécessaire -->
+    
 </head>
 <body>
 
@@ -41,8 +40,8 @@
     <span class="fl">Statut :</span>
     <div class="toggle-grp">
       <button class="tg active" id="fAll"       onclick="setFilter('all')">Tous</button>
-      <button class="tg"        id="fCleared"   onclick="setFilter('cleared')">✓ Cleared</button>
-      <button class="tg"        id="fUncleared" onclick="setFilter('uncleared')">✗ Uncleared</button>
+      <button class="tg"        id="fCleared"   onclick="setFilter('cleared')">Cleared</button>
+      <button class="tg"        id="fUncleared" onclick="setFilter('uncleared')">Uncleared</button>
     </div>
     <div class="fsep"></div>
     <span class="fl">Domaine :</span>
@@ -55,13 +54,10 @@
       <button class="db-btn" onclick="setDomain('Impact Service',this)">Impact</button>
     </div>
     <span class="filter-active-badge" id="filterBadge"></span>
-    <button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="loadAllData()">↻ Actualiser</button>
+    <button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="loadAllData()">Actualiser</button>
   </div>
 
-  <div class="conn-bar">
-    <div class="conn-dot spin" id="connDot"></div>
-    <span class="conn-txt" id="connTxt">Connexion MySQL…</span>
-  </div>
+
   <div class="loading-bar" id="loadingBar"></div>
 
 
@@ -70,8 +66,6 @@
     <div class="hero-eye">Direction Réseaux et Services</div>
     <div class="hero-title">Dashboard — Vue Globale</div>
     <div class="hero-meta">
-      <span class="hbadge hb-live" id="dbBadge">Connexion…</span>
-      <span style="font-size:11px;color:var(--muted);font-weight:300" id="lastUpd">—</span>
       <span class="filter-info" id="filterInfo"></span>
     </div>
   </div>
@@ -87,20 +81,17 @@
   <!-- CHARTS -->
   <div class="sec">
     <div class="sec-title">Graphiques — filtrés selon la sélection</div>
-    <div class="sec-sub">Cliquez pour zoomer · Tous les graphiques reflètent le filtre actif</div>
   </div>
 
   <div class="cg2" style="padding-bottom:0">
     <div class="cb" onclick="toggleZoom(this)">
       <div class="cb-tip">Zoom</div>
       <div class="cb-title">Bilan par semaine</div>
-      <div class="cb-sub">Cleared vs Uncleared — 8 semaines</div>
       <div class="cw"><canvas id="cWeekly"></canvas></div>
     </div>
     <div class="cb" onclick="toggleZoom(this)">
       <div class="cb-tip">Zoom</div>
       <div class="cb-title">Évolution par Sévérité</div>
-      <div class="cb-sub">Critical · Major · Minor · Warning</div>
       <div class="cw"><canvas id="cSeverity"></canvas></div>
     </div>
   </div>
@@ -108,67 +99,41 @@
     <div class="cb" onclick="toggleZoom(this)">
       <div class="cb-tip">Zoom</div>
       <div class="cb-title">Répartition par domaine</div>
-      <div class="cb-sub">Volume par table MySQL</div>
       <div class="cw"><canvas id="cDonut"></canvas></div>
     </div>
     <div class="cb" onclick="toggleZoom(this)">
       <div class="cb-tip">Zoom</div>
       <div class="cb-title">Taux d'effacement (%)</div>
-      <div class="cb-sub">Par domaine — filtré</div>
       <div class="cw"><canvas id="cRate"></canvas></div>
     </div>
     <div class="cb" onclick="toggleZoom(this)">
       <div class="cb-tip">Zoom</div>
       <div class="cb-title">Cleared vs Uncleared</div>
-      <div class="cb-sub">Par domaine — filtré</div>
       <div class="cw"><canvas id="cStatus"></canvas></div>
     </div>
   </div>
 
   <!-- TOP 10 BAGOTS — occurrence_times > 1 -->
   <div class="sec">
-    <div class="sec-title" id="bagotTitle">Top 10 Sites — Bagots</div>
-    <div class="sec-sub">Sites avec occurrence_times &gt; 1 · Filtre actif appliqué</div>
+    <div class="sec-title" id="bagotTitle">Alarmes Fréquentes — Bagots</div>
   </div>
   <div class="cg2" style="padding-bottom:0">
     <div class="cb" onclick="toggleZoom(this)">
       <div class="cb-tip">Zoom</div>
-      <div class="cb-title">Top 10 Bagots (occurrence &gt; 1)</div>
-      <div class="cb-sub">Sites rf_site_name / alarm_source / bbu_name</div>
+      <div class="cb-title">Alarmes Fréquentes (occurrence &gt; 1)</div>
       <div class="cw" style="height:240px"><canvas id="cBagots"></canvas></div>
     </div>
     <div class="t10" style="margin:0">
       <div class="t10-head">
-        <div class="t10-ht">Top 10 Bagots — Détail</div>
+        <div class="t10-ht">Alarmes Fréquentes — Détail</div>
         <div class="t10-badges">
           <span class="badge badge-or" id="badgeDom">Tous</span>
           <span class="badge badge-mu" id="badgeStat">Tous statuts</span>
         </div>
       </div>
       <table class="t10-table">
-        <thead><tr><th style="width:38px">#</th><th>Site</th><th style="width:100px">Occurrences</th><th style="width:160px">Proportion</th></tr></thead>
+        <thead><tr><th style="width:38px">#</th><th>Alarme</th><th style="width:100px">Occurrences</th><th style="width:160px">Proportion</th></tr></thead>
         <tbody id="bagotBody"><tr class="empty-row"><td colspan="4">En attente des données…</td></tr></tbody>
-      </table>
-    </div>
-  </div>
-
-  <!-- TOP 10 ALARMES TABLE SEULEMENT -->
-  <div class="sec" style="margin-top:12px">
-    <div class="sec-title" id="top10Title">Top 10 Alarmes</div>
-    <div class="sec-sub" id="top10Sub">Filtre actif appliqué</div>
-  </div>
-  <div class="top10-wrap">
-    <div class="t10">
-      <div class="t10-head">
-        <div class="t10-ht">Alarmes les plus fréquentes</div>
-        <div class="t10-badges">
-          <span class="badge badge-or" id="badgeDom2">Tous</span>
-          <span class="badge badge-mu" id="badgeStat2">Tous statuts</span>
-        </div>
-      </div>
-      <table class="t10-table">
-        <thead><tr><th style="width:38px">#</th><th>Alarme</th><th style="width:110px">Occurrences</th><th style="width:180px">Proportion</th></tr></thead>
-        <tbody id="top10Body"><tr class="empty-row"><td colspan="4">En attente des données MySQL…</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -176,11 +141,7 @@
   <!-- IMPORT + HISTORY -->
   <div class="sec"><div class="sec-title">Import & Historique</div></div>
   <div class="ug">
-    <!-- IMPORT -->
-    <!-- 
-  REMPLACER la section Import existante dans dashboard.html
-  Coller ce bloc à la place du bloc "IMPORT + HISTORY" actuel
--->
+ 
 
 <!-- IMPORT -->
 <div class="sec"><div class="sec-title">Importer un fichier</div></div>
@@ -315,5 +276,7 @@
     </div>
   </div>
 </div>
+<script src="/js/style.js"></script>
+<script src="../js/dashboard-logic.js"></script>
 </body>
 </html>

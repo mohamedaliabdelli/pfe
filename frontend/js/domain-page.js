@@ -1,9 +1,10 @@
-/* domain-page.js — DRS 003
-   Logique commune à toutes les pages domaine (VSWR, Clock, RTWP, ENV, Impact)
-   Requiert : Chart.js, style.css, et les variables DOMAIN / TABLE / DOMAIN_TITLE définies avant inclusion */
-
-const API = (location.port==='5500'||location.port==='5501'||location.protocol==='file:')
-  ? 'http://localhost:5000' : '';
+/**
+ * Logique commune à toutes les pages de domaine (VSWR, Clock, RTWP, ENV, Impact).
+ * Initialise les graphiques, charge les données du domaine,
+ * affiche les sites sous forme de tableau paginé avec recherche,
+ * et gère le panneau de détail des alarmes par site.
+ */
+fetch(`${window.API_BASE_URL}/dashboard`)
 
 let activeStatus = 'all';
 let allSites     = [];
@@ -394,3 +395,13 @@ window.addEventListener('DOMContentLoaded', async ()=>{
   await loadAll();
   setInterval(loadAll, 60000);
 });
+
+
+// Correction automatique du port
+    const currentPort = window.location.port;
+    if (currentPort === "5500") {
+        window.API_BASE_URL = "http://127.0.0.1:5000/api";
+        console.log("✅ Port corrigé automatiquement : 5500 → 5000");
+    } else {
+        window.API_BASE_URL = `http://127.0.0.1:${currentPort}/api`;
+    }

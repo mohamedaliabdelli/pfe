@@ -15,7 +15,7 @@ import os
 import json
 from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, request
-import pymysql
+from pymongo import MongoClient
 import pandas as pd
 from io import BytesIO
 
@@ -32,8 +32,14 @@ DOMAIN_TABLE = {
 ALL_TABLES = list(DOMAIN_TABLE.values())
 TABLE_DOMAIN = {v: k for k, v in DOMAIN_TABLE.items()}
 
-CLEARED_SQL = "LOWER(clearance_status) = 'cleared'"
-UNCLEARED_SQL = "LOWER(clearance_status) != 'cleared'"
+def get_status_query(status, prefix=''):
+    col = f"{prefix}clearance_status" if prefix else "clearance_status"
+    if status == 'cleared':
+        # MongoDB regex options 'i' for case-insensitive
+        return {col: {'$regex': '^cleared$', '$options': 'i'}}
+    if status == 'uncleared':
+        return {col: {'$not': {'$regex': '^cleared$', '$options': 'i'}}}
+    return {}
 
 # ── Toutes les variantes possibles de noms de colonnes Excel ──
 # Couvre : snake_case, Title Case, UPPER, avec/sans espaces
@@ -286,20 +292,12 @@ MYSQL_COLS = [
     'clearance_notify_time',
 ]
 
-# ── Connexion MySQL ──────────────────────────────────────────
+# ── Connexion MongoDB ──────────────────────────────────────────
 
 
 def get_db():
-    return pymysql.connect(
-        host=os.environ.get('DB_HOST',     'localhost'),
-        port=int(os.environ.get('DB_PORT', 3306)),
-        user=os.environ.get('DB_USER',     'root'),
-        password=os.environ.get('DB_PASSWORD', ''),
-        database=os.environ.get('DB_NAME',     'incidents_reseau'),
-        charset='utf8mb4',
-        cursorclass=pymysql.cursors.DictCursor,
-        autocommit=True,
-    )
+    client = MongoClient(os.environ.get('MONGO_URI', 'mongodb://localhost:27017/'))
+    return client[os.environ.get('DB_NAME', 'incidents_reseau')]
 
 
 def get_tables(domain):
@@ -320,33 +318,14 @@ def status_where(status, prefix=''):
 
 def serialize(row):
     for k, v in row.items():
-        if isinstance(v, datetime):
+        if k == '_id':
+            row[k] = str(v)
+        elif isinstance(v, datetime):
             row[k] = v.strftime('%Y-%m-%d %H:%M:%S')
     return row
 
-
-def ensure_history_table(cur):
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS import_history (
-            id            INT AUTO_INCREMENT PRIMARY KEY,
-            filename      VARCHAR(255),
-            domain        VARCHAR(100),
-            db_table      VARCHAR(100),
-            rows_read     INT DEFAULT 0,
-            rows_inserted INT DEFAULT 0,
-            rows_error    INT DEFAULT 0,
-            status        VARCHAR(50),
-            import_date   DATETIME DEFAULT CURRENT_TIMESTAMP,
-            INDEX idx_domain (domain),
-            INDEX idx_date   (import_date)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """)
-    # Ajoute import_date si la table existait sans cette colonne
-    try:
-        cur.execute(
-            "ALTER TABLE import_history ADD COLUMN import_date DATETIME DEFAULT CURRENT_TIMESTAMP")
-    except Exception:
-        pass  # colonne déjà présente
+def ensure_history_table(cur=None):
+    pass # Not needed for MongoDB
 
 # ══════════════════════════════════════════════════════════════
 # /api/stats  — KPIs filtrés par domaine + statut
@@ -358,38 +337,35 @@ def api_stats():
     domain = request.args.get('domain', 'all')
     status = request.args.get('status', 'all')
     tables = get_tables(domain)
-    sw = status_where(status)
 
     try:
         db = get_db()
         rows = []
         g_total = g_cl = g_un = 0
-        with db.cursor() as cur:
-            for table in tables:
-                try:
-                    cur.execute(f"SELECT COUNT(*) AS t FROM `{table}`")
-                    total = cur.fetchone()['t']
-                    cur.execute(
-                        f"SELECT COUNT(*) AS c FROM `{table}` WHERE LOWER(clearance_status)='cleared'")
-                    cl = cur.fetchone()['c']
-                    un = total - cl
-                    display = cl if status == 'cleared' else un if status == 'uncleared' else total
-                    rows.append({
-                        'domain':    TABLE_DOMAIN.get(table, table),
-                        'table':     table,
-                        'total':     total,
-                        'cleared':   cl,
-                        'uncleared': un,
-                        'display':   display,
-                        'rate':      round(cl / total * 100, 1) if total > 0 else 0,
-                    })
-                    g_total += total
-                    g_cl += cl
-                    g_un += un
-                except pymysql.Error:
-                    rows.append({'domain': TABLE_DOMAIN.get(table, table), 'table': table,
-                                 'total': 0, 'cleared': 0, 'uncleared': 0, 'display': 0, 'rate': 0})
-        db.close()
+        for table in tables:
+            try:
+                col = db[table]
+                total = col.count_documents({})
+                cl_query = get_status_query('cleared')
+                cl = col.count_documents(cl_query)
+                un = total - cl
+                display = cl if status == 'cleared' else un if status == 'uncleared' else total
+                rows.append({
+                    'domain':    TABLE_DOMAIN.get(table, table),
+                    'table':     table,
+                    'total':     total,
+                    'cleared':   cl,
+                    'uncleared': un,
+                    'display':   display,
+                    'rate':      round(cl / total * 100, 1) if total > 0 else 0,
+                })
+                g_total += total
+                g_cl += cl
+                g_un += un
+            except Exception:
+                rows.append({'domain': TABLE_DOMAIN.get(table, table), 'table': table,
+                             'total': 0, 'cleared': 0, 'uncleared': 0, 'display': 0, 'rate': 0})
+        
         return jsonify({
             'domains':   rows,
             'total':     g_total,
@@ -411,25 +387,25 @@ def api_top10():
     domain = request.args.get('domain', 'all')
     status = request.args.get('status', 'all')
     tables = get_tables(domain)
-    sw = status_where(status)
+    sq = get_status_query(status)
 
     try:
         db = get_db()
         combined = {}
-        with db.cursor() as cur:
-            for table in tables:
-                try:
-                    cur.execute(f"""
-                        SELECT `name` AS n, COUNT(*) AS cnt
-                        FROM `{table}` WHERE 1=1 {sw}
-                        GROUP BY `name` ORDER BY cnt DESC LIMIT 20
-                    """)
-                    for r in cur.fetchall():
-                        k = r['n'] or 'Unknown'
-                        combined[k] = combined.get(k, 0) + r['cnt']
-                except pymysql.Error:
-                    pass
-        db.close()
+        for table in tables:
+            try:
+                pipeline = [
+                    {'$match': sq},
+                    {'$group': {'_id': '$name', 'cnt': {'$sum': 1}}},
+                    {'$sort': {'cnt': -1}},
+                    {'$limit': 20}
+                ]
+                for r in db[table].aggregate(pipeline):
+                    k = r['_id'] or 'Unknown'
+                    combined[k] = combined.get(k, 0) + r['cnt']
+            except Exception:
+                pass
+        
         top = sorted(combined.items(), key=lambda x: x[1], reverse=True)[:10]
         return jsonify([{'name': n, 'count': c} for n, c in top])
     except Exception as e:
@@ -445,39 +421,32 @@ def api_bagots():
     domain = request.args.get('domain', 'all')
     status = request.args.get('status', 'all')
     tables = get_tables(domain)
-    sw = status_where(status)
+    sq = get_status_query(status)
 
     try:
         db = get_db()
         combined = {}
-        with db.cursor() as cur:
-            for table in tables:
-                try:
-                    cur.execute(f"""
-                        SELECT
-                            COALESCE(NULLIF(rf_site_name,''), NULLIF(alarm_source,''),
-                                     NULLIF(bbu_name,''), 'Unknown') AS site,
-                            SUM(
-                                CASE
-                                    WHEN occurrence_times REGEXP '^[0-9]+$'
-                                    THEN CAST(occurrence_times AS UNSIGNED)
-                                    ELSE 1
-                                END
-                            ) AS total_occ
-                        FROM `{table}`
-                        WHERE 1=1 {sw}
-                        GROUP BY site
-                        HAVING total_occ > 1
-                        ORDER BY total_occ DESC
-                        LIMIT 20
-                    """)
-                    for r in cur.fetchall():
-                        s = r['site'] or 'Unknown'
-                        combined[s] = combined.get(s, 0) + int(r['total_occ'])
-                except pymysql.Error:
-                    pass
-        db.close()
-        top = sorted(combined.items(), key=lambda x: x[1], reverse=True)[:10]
+        for table in tables:
+            try:
+                # We fetch matching docs and calculate in python to handle complex coalesce logic safely
+                query = sq
+                for r in db[table].find(query, {'rf_site_name': 1, 'alarm_source': 1, 'bbu_name': 1, 'occurrence_times': 1}):
+                    site = r.get('rf_site_name') or r.get('alarm_source') or r.get('bbu_name') or 'Unknown'
+                    occ = r.get('occurrence_times', 1)
+                    try:
+                        occ = int(occ)
+                    except (ValueError, TypeError):
+                        occ = 1
+                    
+                    if site not in combined:
+                        combined[site] = 0
+                    combined[site] += occ
+            except Exception:
+                pass
+        
+        # Filter total > 1
+        filtered = {s: c for s, c in combined.items() if c > 1}
+        top = sorted(filtered.items(), key=lambda x: x[1], reverse=True)[:10]
         return jsonify([{'site': s, 'count': c} for s, c in top])
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -497,46 +466,35 @@ def api_weekly():
     try:
         db = get_db()
         weeks = []
-        with db.cursor() as cur:
-            for i in range(7, -1, -1):
-                w0 = today - timedelta(weeks=i+1)
-                w1 = today - timedelta(weeks=i)
-                label = f"S-{i}" if i > 0 else "Cette sem."
-                cl = un = 0
-                for table in tables:
-                    try:
-                        cur.execute(f"""
-                            SELECT
-                                SUM(CASE WHEN LOWER(clearance_status)='cleared'  THEN 1 ELSE 0 END) AS cl,
-                                SUM(CASE WHEN LOWER(clearance_status)!='cleared' THEN 1 ELSE 0 END) AS un
-                            FROM `{table}`
-                            WHERE first_occurred BETWEEN %s AND %s
-                        """, (w0, w1))
-                        r = cur.fetchone()
-                        cl += r['cl'] or 0
-                        un += r['un'] or 0
-                    except pymysql.Error:
-                        try:
-                            cur.execute(
-                                f"SELECT COUNT(*) AS c FROM `{table}` WHERE LOWER(clearance_status)='cleared'")
-                            cl += (cur.fetchone()['c'] or 0) // 8
-                            cur.execute(
-                                f"SELECT COUNT(*) AS c FROM `{table}` WHERE LOWER(clearance_status)!='cleared'")
-                            un += (cur.fetchone()['c'] or 0) // 8
-                        except:
-                            pass
-
-                # Applique le filtre statut
-                if status == 'cleared':
-                    weeks.append(
-                        {'week': label, 'cleared': cl, 'uncleared': 0})
-                elif status == 'uncleared':
-                    weeks.append(
-                        {'week': label, 'cleared': 0, 'uncleared': un})
-                else:
-                    weeks.append(
-                        {'week': label, 'cleared': cl, 'uncleared': un})
-        db.close()
+        for i in range(7, -1, -1):
+            w0 = today - timedelta(weeks=i+1)
+            w1 = today - timedelta(weeks=i)
+            # MongoDB dates as strings or datetime
+            # Fallback to string comparison
+            w0_str = w0.strftime('%Y-%m-%d %H:%M:%S')
+            w1_str = w1.strftime('%Y-%m-%d %H:%M:%S')
+            label = f"S-{i}" if i > 0 else "Cette sem."
+            cl = un = 0
+            
+            for table in tables:
+                try:
+                    q_cl = {'first_occurred': {'$gte': w0_str, '$lt': w1_str}}
+                    q_cl.update(get_status_query('cleared'))
+                    cl += db[table].count_documents(q_cl)
+                    
+                    q_un = {'first_occurred': {'$gte': w0_str, '$lt': w1_str}}
+                    q_un.update(get_status_query('uncleared'))
+                    un += db[table].count_documents(q_un)
+                except Exception:
+                    pass
+            
+            if status == 'cleared':
+                weeks.append({'week': label, 'cleared': cl, 'uncleared': 0})
+            elif status == 'uncleared':
+                weeks.append({'week': label, 'cleared': 0, 'uncleared': un})
+            else:
+                weeks.append({'week': label, 'cleared': cl, 'uncleared': un})
+                
         return jsonify(weeks)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -551,35 +509,40 @@ def api_severity():
     domain = request.args.get('domain', 'all')
     status = request.args.get('status', 'all')
     tables = get_tables(domain)
-    sw = status_where(status)
+    sq = get_status_query(status)
 
     try:
         db = get_db()
         result = []
-        with db.cursor() as cur:
-            for table in tables:
-                dom = TABLE_DOMAIN.get(table, table)
-                try:
-                    cur.execute(f"""
-                        SELECT
-                            SUM(CASE WHEN LOWER(severity) IN ('critical','critique')             THEN 1 ELSE 0 END) AS critical,
-                            SUM(CASE WHEN LOWER(severity) IN ('major','majeur')                  THEN 1 ELSE 0 END) AS major,
-                            SUM(CASE WHEN LOWER(severity) IN ('minor','mineur')                  THEN 1 ELSE 0 END) AS minor,
-                            SUM(CASE WHEN LOWER(severity) IN ('warning','avertissement','warn')  THEN 1 ELSE 0 END) AS warning
-                        FROM `{table}` WHERE 1=1 {sw}
-                    """)
-                    r = cur.fetchone()
+        for table in tables:
+            dom = TABLE_DOMAIN.get(table, table)
+            try:
+                pipeline = [
+                    {'$match': sq},
+                    {'$group': {
+                        '_id': None,
+                        'critical': {'$sum': {'$cond': [{'$in': [{'$toLower': '$severity'}, ['critical','critique']]}, 1, 0]}},
+                        'major':    {'$sum': {'$cond': [{'$in': [{'$toLower': '$severity'}, ['major','majeur']]}, 1, 0]}},
+                        'minor':    {'$sum': {'$cond': [{'$in': [{'$toLower': '$severity'}, ['minor','mineur']]}, 1, 0]}},
+                        'warning':  {'$sum': {'$cond': [{'$in': [{'$toLower': '$severity'}, ['warning','avertissement','warn']]}, 1, 0]}},
+                    }}
+                ]
+                
+                rows = list(db[table].aggregate(pipeline))
+                if rows:
+                    r = rows[0]
                     result.append({
                         'domain':   dom,
-                        'critical': r['critical'] or 0,
-                        'major':    r['major'] or 0,
-                        'minor':    r['minor'] or 0,
-                        'warning':  r['warning'] or 0,
+                        'critical': r.get('critical', 0),
+                        'major':    r.get('major', 0),
+                        'minor':    r.get('minor', 0),
+                        'warning':  r.get('warning', 0),
                     })
-                except pymysql.Error:
-                    result.append({'domain': dom, 'critical': 0,
-                                  'major': 0, 'minor': 0, 'warning': 0})
-        db.close()
+                else:
+                    result.append({'domain': dom, 'critical': 0, 'major': 0, 'minor': 0, 'warning': 0})
+            except Exception:
+                result.append({'domain': dom, 'critical': 0, 'major': 0, 'minor': 0, 'warning': 0})
+        
         return jsonify(result)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -594,32 +557,20 @@ def api_history():
     domain = request.args.get('domain', 'all')
     try:
         db = get_db()
-        with db.cursor() as cur:
-            if domain == 'all':
-                cur.execute("""
-                    SELECT * FROM import_history
-                    ORDER BY imported_at DESC LIMIT 100
-                """)
-            else:
-                cur.execute("""
-                    SELECT * FROM import_history
-                    WHERE domain = %s
-                    ORDER BY imported_at DESC LIMIT 100
-                """, (domain,))
-            rows = [serialize(r) for r in cur.fetchall()]
-        db.close()
+        query = {} if domain == 'all' else {'domain': domain}
+        rows = list(db.import_history.find(query).sort('imported_at', -1).limit(100))
+        rows = [serialize(r) for r in rows]
         return jsonify(rows)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 
-@stats_bp.route('/history/<int:eid>', methods=['DELETE'])
+@stats_bp.route('/history/<string:eid>', methods=['DELETE'])
 def api_delete_history(eid):
+    from bson.objectid import ObjectId
     try:
         db = get_db()
-        with db.cursor() as cur:
-            cur.execute("DELETE FROM import_history WHERE id = %s", (eid,))
-        db.close()
+        db.import_history.delete_one({'_id': ObjectId(eid)})
         return jsonify({'status': 'ok'})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -701,39 +652,45 @@ def api_import():
             except Exception:
                 return None
 
-        placeholders = ', '.join(['%s'] * len(MYSQL_COLS))
-        col_list = ', '.join([f'`{c}`' for c in MYSQL_COLS])
-        sql = f"INSERT INTO `{table}` ({col_list}) VALUES ({placeholders})"
-
+        docs = []
+        for _, row in df.iterrows():
+            try:
+                doc = {c: (parse_dt(row, c) if c in DT_COLS else get_val(row, c)) for c in MYSQL_COLS}
+                if any(doc.values()): # Only add if not completely empty
+                    docs.append(doc)
+            except Exception:
+                pass
+                
         rows_inserted = rows_error = 0
         import_status = 'ok'
-
+        
         db = get_db()
-        with db.cursor() as cur:
-            ensure_history_table(cur)
-            for _, row in df.iterrows():
-                try:
-                    values = [
-                        parse_dt(row, c) if c in DT_COLS else get_val(row, c)
-                        for c in MYSQL_COLS
-                    ]
-                    cur.execute(sql, values)
-                    rows_inserted += 1
-                except Exception:
-                    rows_error += 1
+        if docs:
+            try:
+                res = db[table].insert_many(docs, ordered=False)
+                rows_inserted = len(res.inserted_ids)
+                rows_error = len(docs) - rows_inserted
+            except Exception as e:
+                if hasattr(e, 'details') and 'nInserted' in e.details:
+                    rows_inserted = e.details['nInserted']
+                    rows_error = len(docs) - rows_inserted
+                else:
+                    rows_error = len(docs)
 
-            if rows_inserted == 0 and rows_error > 0:
-                import_status = 'error'
-            elif rows_error > 0:
-                import_status = 'partial'
+        if rows_inserted == 0 and rows_error > 0:
+            import_status = 'error'
+        elif rows_error > 0:
+            import_status = 'partial'
 
-            cur.execute("""
-                INSERT INTO import_history
-                    (file_name, domain, db_table, rows_read, rows_inserted, status, imported_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-            """, (filename, domain, table, rows_read, rows_inserted, import_status, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-
-        db.close()
+        db.import_history.insert_one({
+            'file_name': filename,
+            'domain': domain,
+            'db_table': table,
+            'rows_read': rows_read,
+            'rows_inserted': rows_inserted,
+            'status': import_status,
+            'imported_at': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        })
 
         # Sauvegarde CSV processed
         try:
@@ -913,49 +870,59 @@ def api_import_auto():
             except:
                 return None
 
-        placeholders = ', '.join(['%s'] * len(MYSQL_COLS))
-        col_list = ', '.join([f'`{c}`' for c in MYSQL_COLS])
+        docs_by_domain = {d: [] for d in list(DOMAIN_TABLE.keys()) + ['Autres']}
+        for _, row in df.iterrows():
+            name = get_val(row, 'name') or ''
+            alarm_type = get_val(row, 'alarm_type') or ''
+
+            domain = classify_local(name, alarm_type)
+            if domain is None and api_key:
+                domain = classify_ai(name, alarm_type, api_key)
+            if domain is None:
+                domain = 'Autres'
+
+            try:
+                doc = {c: (parse_dt(row, c) if c in DT_COLS else get_val(row, c)) for c in MYSQL_COLS}
+                if any(doc.values()):
+                    docs_by_domain[domain].append(doc)
+            except Exception:
+                pass
 
         counts = {d: 0 for d in list(DOMAIN_TABLE.keys()) + ['Autres']}
         errors = {d: 0 for d in list(DOMAIN_TABLE.keys()) + ['Autres']}
 
         db = get_db()
-        with db.cursor() as cur:
-            ensure_history_table(cur)
-
-            for _, row in df.iterrows():
-                name = get_val(row, 'name') or ''
-                alarm_type = get_val(row, 'alarm_type') or ''
-
-                domain = classify_local(name, alarm_type)
-                if domain is None and api_key:
-                    domain = classify_ai(name, alarm_type, api_key)
-                if domain is None:
-                    domain = 'Autres'
-
+        
+        for domain, docs in docs_by_domain.items():
+            if docs:
                 table = DOMAIN_TABLE_FULL.get(domain, 'autres_alarmes')
-                sql = f"INSERT INTO `{table}` ({col_list}) VALUES ({placeholders})"
                 try:
-                    values = [parse_dt(row, c) if c in DT_COLS else get_val(
-                        row, c) for c in MYSQL_COLS]
-                    cur.execute(sql, values)
-                    counts[domain] += 1
-                except Exception:
-                    errors[domain] += 1
+                    res = db[table].insert_many(docs, ordered=False)
+                    ins = len(res.inserted_ids)
+                    counts[domain] += ins
+                    errors[domain] += len(docs) - ins
+                except Exception as e:
+                    if hasattr(e, 'details') and 'nInserted' in e.details:
+                        ins = e.details['nInserted']
+                        counts[domain] += ins
+                        errors[domain] += len(docs) - ins
+                    else:
+                        errors[domain] += len(docs)
 
-            # Log une entrée par domaine utilisé
-            for domain, cnt in counts.items():
-                if cnt > 0 or errors[domain] > 0:
-                    t = DOMAIN_TABLE_FULL.get(domain, 'autres_alarmes')
-                    st = 'ok' if errors[domain] == 0 else (
-                        'partial' if cnt > 0 else 'error')
-                    cur.execute("""
-                        INSERT INTO import_history
-                            (file_name, domain, db_table, rows_read, rows_inserted, status, imported_at)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s)
-                    """, (filename, domain, t, cnt + errors[domain], cnt, st, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-
-        db.close()
+        # Log une entrée par domaine utilisé
+        for domain, cnt in counts.items():
+            if cnt > 0 or errors[domain] > 0:
+                t = DOMAIN_TABLE_FULL.get(domain, 'autres_alarmes')
+                st = 'ok' if errors[domain] == 0 else ('partial' if cnt > 0 else 'error')
+                db.import_history.insert_one({
+                    'file_name': filename,
+                    'domain': domain,
+                    'db_table': t,
+                    'rows_read': cnt + errors[domain],
+                    'rows_inserted': cnt,
+                    'status': st,
+                    'imported_at': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                })
         total_ins = sum(counts.values())
         total_err = sum(errors.values())
 
@@ -996,31 +963,28 @@ def api_clear():
     
     try:
         db = get_db()
-        with db.cursor() as cur:
-            if domain == 'all':
-                for t in ALL_TABLES:
-                    try:
-                        print(f"  Truncating table `{t}`")
-                        cur.execute(f"TRUNCATE TABLE `{t}`")
-                    except Exception as te:
-                        print(f"  Error truncating `{t}`: {te}")
-                
+        if domain == 'all':
+            for t in ALL_TABLES:
                 try:
-                    cur.execute("TRUNCATE TABLE import_history")
-                except:
-                    pass
-                msg = 'Toutes les tables vidées'
-            else:
-                t = DOMAIN_TABLE.get(domain)
-                if not t:
-                    return jsonify({'error': f'Domaine inconnu : {domain}'}), 400
+                    print(f"  Truncating collection `{t}`")
+                    db[t].delete_many({})
+                except Exception as te:
+                    print(f"  Error truncating `{t}`: {te}")
+            try:
+                db.import_history.delete_many({})
+            except:
+                pass
+            msg = 'Toutes les tables (collections) vidées'
+        else:
+            t = DOMAIN_TABLE.get(domain)
+            if not t:
+                return jsonify({'error': f'Domaine inconnu : {domain}'}), 400
+            
+            print(f"  Truncating collection `{t}` (domain={domain})")
+            db[t].delete_many({})
+            db.import_history.delete_many({'domain': domain})
+            msg = f'Collection `{t}` vidée'
                 
-                print(f"  Truncating table `{t}` (domain={domain})")
-                cur.execute(f"TRUNCATE TABLE `{t}`")
-                cur.execute("DELETE FROM import_history WHERE domain = %s", (domain,))
-                msg = f'Table `{t}` vidée'
-                
-        db.close()
         print(f"<<< 200 OK (Clear): {msg}")
         return jsonify({'status': 'ok', 'message': msg})
     except Exception as e:
@@ -1039,29 +1003,33 @@ def api_sites():
     table = DOMAIN_TABLE.get(domain)
     if not table:
         return jsonify({'error': 'Domaine inconnu'}), 400
-    sw = status_where(status)
+    sq = get_status_query(status)
     try:
         db = get_db()
-        with db.cursor() as cur:
-            cur.execute(f"""
-                SELECT
-                    COALESCE(NULLIF(rf_site_name,''), NULLIF(alarm_source,''),
-                             NULLIF(bbu_name,''), 'Unknown') AS site,
-                    COUNT(*) AS total,
-                    SUM(CASE WHEN LOWER(clearance_status)='cleared'  THEN 1 ELSE 0 END) AS cleared,
-                    SUM(CASE WHEN LOWER(clearance_status)!='cleared' THEN 1 ELSE 0 END) AS uncleared,
-                    MAX(first_occurred) AS last_seen
-                FROM `{table}` WHERE 1=1 {sw}
-                GROUP BY site
-                ORDER BY total DESC
-            """)
-            rows = []
-            for r in cur.fetchall():
-                r = serialize(r)
-                r['rate'] = round(r['cleared']/r['total']*100,
-                                  1) if r['total'] > 0 else 0
-                rows.append(r)
-        db.close()
+        pipeline = [
+            {'$match': sq},
+            {'$project': {
+                'site': {'$ifNull': ['$rf_site_name', {'$ifNull': ['$alarm_source', {'$ifNull': ['$bbu_name', 'Unknown']}]}]},
+                'clearance_status': 1,
+                'first_occurred': 1
+            }},
+            {'$group': {
+                '_id': '$site',
+                'total': {'$sum': 1},
+                'cleared': {'$sum': {'$cond': [{'$regexMatch': {'input': {'$toLower': '$clearance_status'}, 'regex': '^cleared$'}}, 1, 0]}},
+                'uncleared': {'$sum': {'$cond': [{'$regexMatch': {'input': {'$toLower': '$clearance_status'}, 'regex': '^cleared$'}}, 0, 1]}},
+                'last_seen': {'$max': '$first_occurred'}
+            }},
+            {'$sort': {'total': -1}}
+        ]
+        
+        rows = []
+        for r in db[table].aggregate(pipeline):
+            r['site'] = r['_id']
+            del r['_id']
+            r['rate'] = round(r['cleared']/r['total']*100, 1) if r['total'] > 0 else 0
+            rows.append(r)
+        
         return jsonify({'sites': rows, 'domain': domain, 'table': table})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -1081,23 +1049,21 @@ def api_site_alarms():
         return jsonify({'error': 'Domaine inconnu'}), 400
     if not site:
         return jsonify({'error': 'Paramètre site manquant'}), 400
-    sw = status_where(status)
+    sq = get_status_query(status)
     try:
         db = get_db()
-        with db.cursor() as cur:
-            cur.execute(f"""
-                SELECT id, name, alarm_type, severity, clearance_status,
-                       first_occurred, last_occurred, cleared_on,
-                       alarm_source, rf_site_name, bbu_name, cell_name,
-                       occurrence_times, additional_information, location_information
-                FROM `{table}`
-                WHERE (rf_site_name=%s OR alarm_source=%s OR bbu_name=%s)
-                  AND 1=1 {sw}
-                ORDER BY first_occurred DESC
-                LIMIT 500
-            """, (site, site, site))
-            rows = [serialize(r) for r in cur.fetchall()]
-        db.close()
+        query = {
+            '$or': [
+                {'rf_site_name': site},
+                {'alarm_source': site},
+                {'bbu_name': site}
+            ]
+        }
+        query.update(sq)
+        
+        rows = list(db[table].find(query).sort('first_occurred', -1).limit(500))
+        rows = [serialize(r) for r in rows]
+        
         return jsonify({'alarms': rows, 'site': site, 'domain': domain, 'count': len(rows)})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -1192,58 +1158,64 @@ def api_import_ml():
             except:
                 return None
 
-        placeholders = ', '.join(['%s'] * len(MYSQL_COLS))
-        col_list = ', '.join([f'`{c}`' for c in MYSQL_COLS])
+        docs_by_domain = {d: [] for d in list(DOMAIN_TABLE.keys()) + ['Autres']}
+        details = []  # pour retourner les résultats ligne par ligne
+        
+        for _, row in df.iterrows():
+            name = get_val(row, 'name') or ''
+            alarm_type = get_val(row, 'alarm_type') or ''
+
+            # Classification ML
+            domain, confidence = predictor.predict(name, alarm_type)
+            if domain is None or confidence < 0.30:
+                domain = 'Autres'
+                confidence = 0.0
+                
+            details.append({'name': name, 'domain': domain, 'confidence': round(confidence, 2)})
+
+            try:
+                doc = {c: (parse_dt(row, c) if c in DT_COLS else get_val(row, c)) for c in MYSQL_COLS}
+                if any(doc.values()):
+                    docs_by_domain[domain].append(doc)
+            except Exception:
+                pass
 
         counts = {d: 0 for d in list(DOMAIN_TABLE.keys()) + ['Autres']}
         errors = {d: 0 for d in list(DOMAIN_TABLE.keys()) + ['Autres']}
-        details = []  # pour retourner les résultats ligne par ligne
 
         db = get_db()
-        with db.cursor() as cur:
-            ensure_history_table(cur)
+        DOMAIN_TABLE_FULL = {**DOMAIN_TABLE, 'Autres': 'autres_alarmes'}
 
-            for _, row in df.iterrows():
-                name = get_val(row, 'name') or ''
-                alarm_type = get_val(row, 'alarm_type') or ''
-
-                # Classification ML
-                domain, confidence = predictor.predict(name, alarm_type)
-
-                # Si confiance trop faible → Autres
-                if domain is None or confidence < 0.30:
-                    domain = 'Autres'
-                    confidence = 0.0
-
-                DOMAIN_TABLE_FULL = {**DOMAIN_TABLE,
-                                     'Autres': 'autres_alarmes'}
+        for domain, docs in docs_by_domain.items():
+            if docs:
                 table = DOMAIN_TABLE_FULL.get(domain, 'autres_alarmes')
-                sql = f"INSERT INTO `{table}` ({col_list}) VALUES ({placeholders})"
-
                 try:
-                    values = [parse_dt(row, c) if c in DT_COLS else get_val(
-                        row, c) for c in MYSQL_COLS]
-                    cur.execute(sql, values)
-                    counts[domain] += 1
-                    details.append(
-                        {'name': name, 'domain': domain, 'confidence': round(confidence, 2)})
-                except Exception:
-                    errors[domain] += 1
+                    res = db[table].insert_many(docs, ordered=False)
+                    ins = len(res.inserted_ids)
+                    counts[domain] += ins
+                    errors[domain] += len(docs) - ins
+                except Exception as e:
+                    if hasattr(e, 'details') and 'nInserted' in e.details:
+                        ins = e.details['nInserted']
+                        counts[domain] += ins
+                        errors[domain] += len(docs) - ins
+                    else:
+                        errors[domain] += len(docs)
 
-            # Log historique par domaine
-            for domain, cnt in counts.items():
-                if cnt > 0 or errors[domain] > 0:
-                    t = {
-                        **DOMAIN_TABLE, 'Autres': 'autres_alarmes'}.get(domain, 'autres_alarmes')
-                    st = 'ok' if errors[domain] == 0 else (
-                        'partial' if cnt > 0 else 'error')
-                    cur.execute("""
-                        INSERT INTO import_history
-                            (file_name, domain, db_table, rows_read, rows_inserted, status, imported_at)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s)
-                    """, (filename, domain, t, cnt + errors[domain], cnt, st, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-
-        db.close()
+        # Log historique par domaine
+        for domain, cnt in counts.items():
+            if cnt > 0 or errors[domain] > 0:
+                t = DOMAIN_TABLE_FULL.get(domain, 'autres_alarmes')
+                st = 'ok' if errors[domain] == 0 else ('partial' if cnt > 0 else 'error')
+                db.import_history.insert_one({
+                    'file_name': filename,
+                    'domain': domain,
+                    'db_table': t,
+                    'rows_read': cnt + errors[domain],
+                    'rows_inserted': cnt,
+                    'status': st,
+                    'imported_at': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                })
 
         total_ins = sum(counts.values())
         avg_conf = round(sum(d['confidence'] for d in details) /

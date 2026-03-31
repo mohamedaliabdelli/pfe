@@ -15,5 +15,17 @@
             "username": "root"
         }
     ],
-    "claudeCodeChat.permissions.yoloMode": true
+
+    // configuration live server
+    "liveServer.settings.port": 5500,
+    "liveServer.settings.proxy": {
+        "enable": true,
+        "baseUri": "/api",
+        "proxyUri": "http://127.0.0.1:5000/api"
+    },
+    "liveServer.settings.CustomBrowser": "chrome",
+
+    // optionnel: ouvrir automatiquement le dashboard au démarrage
+    "liveServer.settings.root": "/frontend/pages",
+    "liveServer.settings.file": "dashboard.html"
 }

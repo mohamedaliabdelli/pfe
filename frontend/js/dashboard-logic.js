@@ -1,628 +1,580 @@
 /**
- * DRS 003 — Dashboard Logic (VERSION CORRIGÉE)
- * Managed Data & API interactions
+ * dashboard-logic.js — DRS · Dashboard Vue Globale
+ * Version complète - Alignée sur l'architecture DRS 003 (Flask + MongoDB)
  */
+
+'use strict';
+
+// ── CONFIGURATION GLOBALE ────────────────────────────────────────
+const API_BASE = '/api';
+
 let currentFilter = 'all';
 let currentDomain = 'all';
-let autoRefresh = null;
+let autoRefresh   = null;
+let _historyAll   = [];
+let _historyFilter = 'all';
+let _confirmCallback = null;
 
-// On load
+// ── INITIALISATION ───────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
-    loadTheme();
     initClock();
-    checkDbStatus();
+    checkBackendStatus();
     loadAllData();
-    
-    // Auto-refresh every 30 seconds (was 5 minutes)
-    autoRefresh = setInterval(loadAllData, 30000);
+    loadHistory();
+    initUploadArea();
+
+    // Rafraîchissement automatique
+    autoRefresh = setInterval(() => {
+        loadAllData();
+        loadHistory();
+    }, 30000);
 });
 
+window.addEventListener('beforeunload', () => {
+    if (autoRefresh) clearInterval(autoRefresh);
+});
+
+// ── HORLOGE ──────────────────────────────────────────────────────
 function initClock() {
     const el = document.getElementById('navTime');
     if (!el) return;
     const update = () => {
-        el.textContent = new Date().toLocaleString('fr-FR', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit'
+        el.textContent = new Date().toLocaleTimeString('fr-FR', {
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
         });
     };
     update();
     setInterval(update, 1000);
 }
 
-async function checkDbStatus() {
-    const dot = document.getElementById('connDot');
-    const txt = document.getElementById('connTxt');
-    const badge = document.getElementById('dbBadge');
-    
+// ── STATUT BACKEND ───────────────────────────────────────────────
+async function checkBackendStatus() {
+    const dot = document.getElementById('apiDot');
+    const txt = document.getElementById('apiText');
+
+    if (dot) dot.className = 'api-dot spin';
+    if (txt) txt.textContent = 'Connexion au backend...';
+
     try {
-        const r = await fetch('/api/status');
-        const d = await r.json();
-        
-        if (d.status === 'ok') {
-            dot.className = 'conn-dot ok';
-            txt.textContent = `Connecté : ${d.host} / ${d.database}`;
-            if (badge) {
-                badge.className = 'hbadge hb-live';
-                badge.textContent = 'MySQL : Connecté';
-            }
-        } else {
-            dot.className = 'conn-dot err';
-            txt.textContent = "Erreur de connexion MySQL";
-            if (badge) {
-                badge.className = 'hbadge badge-ko';
-                badge.textContent = 'Déconnecté';
-            }
-        }
+        const r = await fetch(`${API_BASE}/status`, { signal: AbortSignal.timeout(5000) });
+        const data = await r.json();
+
+        if (dot) dot.className = 'api-dot ok';
+        if (txt) txt.textContent = `Backend connecté - MongoDB opérationnel`;
     } catch (e) {
-        dot.className = 'conn-dot err';
-        txt.textContent = "Serveur Backend hors ligne";
+        if (dot) dot.className = 'api-dot err';
+        if (txt) txt.textContent = 'Backend inaccessible - Lancez python app.py';
+        console.error('Backend status error:', e);
     }
 }
 
-// ── FILTERS ──────────────────────────────────────────────
+// ── CHARGEMENT DONNÉES ───────────────────────────────────────────
+async function loadAllData() {
+    const dot = document.getElementById('apiDot');
+    const txt = document.getElementById('apiText');
+
+    if (dot) dot.className = 'api-dot spin';
+    if (txt) txt.textContent = 'Chargement des données...';
+
+    const params = `?domain=${currentDomain}&status=${currentFilter}`;
+
+    try {
+        const statsResp = await fetch(`${API_BASE}/stats${params}`, { signal: AbortSignal.timeout(10000) });
+        const stats = await statsResp.json();
+        if (stats.error) throw new Error(stats.error);
+
+        const [weeklyResp, severityResp] = await Promise.allSettled([
+            fetch(`${API_BASE}/weekly${params}`,   { signal: AbortSignal.timeout(5000) }),
+            fetch(`${API_BASE}/severity${params}`, { signal: AbortSignal.timeout(5000) })
+        ]);
+
+        const weekly   = weeklyResp.status   === 'fulfilled' ? await weeklyResp.value.json().catch(() => ({})) : {};
+        const severity = severityResp.status === 'fulfilled' ? await severityResp.value.json().catch(() => ({})) : {};
+
+        updateKPIs(stats);
+        renderSummaryTable(stats.domains || []);
+        renderCharts(stats, weekly, severity);
+
+        if (dot) dot.className = 'api-dot ok';
+        if (txt) txt.textContent = `Données chargées — ${fmt(stats.total || 0)} alarmes — ${new Date().toLocaleTimeString('fr-FR')}`;
+    } catch (e) {
+        if (dot) dot.className = 'api-dot err';
+        if (txt) txt.textContent = `Erreur : ${e.message}`;
+        console.error('loadAllData error:', e);
+    }
+}
+
+// ── KPI ──────────────────────────────────────────────────────────
+function updateKPIs(d) {
+    if (!d || d.error) return;
+
+    set('statTotal',       fmt(d.total || 0));
+    set('statCleared',     fmt(d.cleared || 0));
+    set('statUncleared',   fmt(d.uncleared || 0));
+    set('statRate',        `${d.rate || 0}%`);
+    set('statClearedPct',  `${d.rate || 0}% du total`);
+    set('statUnclearedPct', `${(100 - (d.rate || 0)).toFixed(1)}% du total`);
+    set('statDomains',     `${d.domains ? d.domains.length : 0} domaines`);
+}
+
+// ── FILTRES ──────────────────────────────────────────────────────
 function setFilter(status) {
     currentFilter = status;
     document.querySelectorAll('.tg').forEach(b => b.classList.remove('active'));
-    document.getElementById('f' + status.charAt(0).toUpperCase() + status.slice(1)).classList.add('active');
+    const btn = document.getElementById(`f${status.charAt(0).toUpperCase() + status.slice(1)}`);
+    if (btn) btn.classList.add('active');
     loadAllData();
 }
 
 function setDomain(domain, btn) {
     currentDomain = domain;
     document.querySelectorAll('.db-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    
-    const b1 = document.getElementById('badgeDom');
-    const b2 = document.getElementById('badgeDom2');
-    if (b1) b1.textContent = domain === 'all' ? 'Tous' : domain;
-    if (b2) b2.textContent = domain === 'all' ? 'Tous' : domain;
-    
+    if (btn) btn.classList.add('active');
     loadAllData();
 }
 
-// ── DATA LOADING ──────────────────────────────────────────
-async function loadAllData() {
-    const lb = document.getElementById('loadingBar');
-    if (lb) lb.classList.add('show');
-    
-    const params = `?domain=${currentDomain}&status=${currentFilter}`;
-    
-    try {
-        const [stats, top10, bagots, weekly, severity, history] = await Promise.all([
-            fetch('/api/stats' + params).then(r => r.json()),
-            fetch('/api/top10' + params).then(r => r.json()),
-            fetch('/api/bagots' + params).then(r => r.json()),
-            fetch('/api/weekly' + params).then(r => r.json()),
-            fetch('/api/severity' + params).then(r => r.json()),
-            fetch('/api/history').then(r => r.json())
-        ]);
-        
-        updateKPIs(stats);
-        renderTop10(top10.sites || []);
-        renderBagots(bagots.bagots || []);
-        renderWeeklyChart(weekly.weekly || {});
-        renderSeverityChart(severity.severity || {});
-        renderDonutChart(stats);
-        renderRateChart(stats);
-        renderStatusChart(stats);
-        renderHistory(history);
-        
-        document.getElementById('lastUpd').textContent = `Dernière mise à jour : ${new Date().toLocaleTimeString()}`;
-        document.getElementById('filterBadge').className = (currentFilter !== 'all' || currentDomain !== 'all') ? 'filter-active-badge show' : 'filter-active-badge';
-        document.getElementById('filterBadge').textContent = `${currentDomain} / ${currentFilter}`;
-        
-    } catch (e) {
-        console.error("Data load failed:", e);
-        showToast("Erreur lors de la récupération des données");
-    } finally {
-        if (lb) lb.classList.remove('show');
-    }
+// ── PALETTE COULEURS ─────────────────────────────────────────────
+const PALETTE = {
+    VSWR:             '#ff6600',
+    Clock:            '#3b82f6',
+    RTWP:             '#10b981',
+    ENV:              '#f59e0b',
+    'Impact Service': '#a855f7',
+};
+
+function domColor(name) {
+    return PALETTE[name] || '#64748b';
 }
 
-function updateKPIs(d) {
-    if (!d || d.error) return;
-    
-    const animate = (id, val) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        el.textContent = val.toLocaleString();
-        el.classList.add('loaded');
-    };
-    
-    animate('kTotal', d.total || 0);
-    animate('kCleared', d.cleared || 0);
-    animate('kUncleared', d.uncleared || 0);
-    
-    const rateEl = document.getElementById('kRate');
-    if (rateEl) {
-        rateEl.textContent = (d.rate || 0) + '%';
-        rateEl.style.color = d.rate > 80 ? 'var(--green)' : d.rate > 50 ? 'var(--yellow)' : 'var(--red)';
-    }
-    
-    const ts = new Date().toLocaleTimeString();
-    ['kTotalTs', 'kClearedTs', 'kUnclearedTs', 'kRateTs'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = 'Mis à jour à ' + ts;
-    });
-}
+// ── GESTION DES GRAPHICS ─────────────────────────────────────────
+window.charts = window.charts || {};
 
-// ── CHARTS ────────────────────────────────────────────────
-window.charts = {};
+function destroyChart(id) {
+    if (window.charts[id]) {
+        try { window.charts[id].destroy(); } catch (e) {}
+        delete window.charts[id];
+    }
+}
 
 function initChart(id, type, data, options = {}) {
     const ctx = document.getElementById(id);
     if (!ctx) return null;
-    if (window.charts[id]) window.charts[id].destroy();
-    
-    const colors = getThemeColors();
+
+    destroyChart(id);
+
     const defaults = {
         responsive: true,
         maintainAspectRatio: false,
         plugins: {
-            legend: { labels: { color: colors.text, font: { size: 10, weight: '600' } } },
-            tooltip: {
-                backgroundColor: colors.surface,
-                titleColor: colors.text,
-                bodyColor: colors.text,
-                borderColor: colors.grid,
-                borderWidth: 1
-            }
-        },
-        scales: type !== 'doughnut' && type !== 'pie' ? {
-            x: { grid: { color: colors.grid }, ticks: { color: colors.text, font: { size: 9 } } },
-            y: { grid: { color: colors.grid }, ticks: { color: colors.text, font: { size: 9 } } }
-        } : {}
+            legend: { labels: { color: '#e8eaf0', font: { size: 10 } }, position: 'bottom' }
+        }
     };
-    
-    const finalOps = { ...defaults, ...options };
-    if (options.plugins) finalOps.plugins = { ...defaults.plugins, ...options.plugins };
-    if (options.scales) finalOps.scales = { ...defaults.scales, ...options.scales };
-    
-    window.charts[id] = new Chart(ctx, { type, data, options: finalOps });
+
+    const finalOpts = { ...defaults, ...options };
+    if (options.plugins) finalOpts.plugins = { ...defaults.plugins, ...options.plugins };
+    if (options.scales)  finalOpts.scales  = { ...defaults.scales,  ...options.scales };
+
+    window.charts[id] = new Chart(ctx, { type: type, data: data, options: finalOpts });
     return window.charts[id];
 }
 
-function renderWeeklyChart(data) {
-    if (!data || typeof data !== 'object') return;
-    
-    const weeks = [];
-    const cleared = [];
-    const uncleared = [];
-    
-    Object.values(data).forEach(domainData => {
-        if (Array.isArray(domainData)) {
-            domainData.forEach(item => {
-                const week = item.day;
-                const existing = weeks.findIndex(w => w === week);
-                if (existing === -1) {
-                    weeks.push(week);
-                    cleared.push(item.total || 0);
-                    uncleared.push(0);
-                } else {
-                    cleared[existing] += item.total || 0;
-                }
-            });
-        }
+function renderCharts(stats, weekly, severity) {
+    const domains = stats.domains || [];
+    const labels  = domains.map(d => d.domain);
+    const totals  = domains.map(d => d.total);
+    const cleared = domains.map(d => d.cleared);
+    const unclrd  = domains.map(d => d.uncleared);
+    const rates   = domains.map(d => d.rate);
+    const colors  = domains.map(d => domColor(d.domain));
+
+    // Chart 1 : Volume par domaine
+    initChart('chartDomaineTotal', 'doughnut', {
+        labels: labels,
+        datasets: [{ data: totals, backgroundColor: colors, borderWidth: 2, borderColor: '#1a1d2e' }]
     });
-    
-    initChart('cWeekly', 'bar', {
-        labels: weeks.slice(0, 8),
+
+    // Chart 2 : Effacées vs Non effacées
+    initChart('chartDomaineStatut', 'bar', {
+        labels: labels,
         datasets: [
-            { label: 'Cleared', data: cleared.slice(0, 8), backgroundColor: 'rgba(52,199,89,0.7)', borderRadius: 4 },
-            { label: 'Uncleared', data: uncleared.slice(0, 8), backgroundColor: 'rgba(255,59,48,0.7)', borderRadius: 4 }
+            { label: 'Effacées',     data: cleared, backgroundColor: '#10b981', borderRadius: 4 },
+            { label: 'Non effacées', data: unclrd,  backgroundColor: '#ef4444', borderRadius: 4 }
         ]
-    }, { scales: { x: { stacked: true }, y: { stacked: true } } });
+    }, { scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true } } });
+
+    // Chart 3 : Taux d'effacement
+    initChart('chartTaux', 'bar', {
+        labels: labels,
+        datasets: [{ label: "Taux d'effacement (%)", data: rates, backgroundColor: colors, borderRadius: 6 }]
+    }, {
+        indexAxis: 'y',
+        scales: {
+            x: { beginAtZero: true, max: 100, ticks: { callback: v => v + '%' } },
+            y: { grid: { display: false } }
+        },
+        plugins: { legend: { display: false } }
+    });
+
+    // Chart 4 : Bilan global
+    const clearedAll = cleared.reduce((a, b) => a + b, 0);
+    const unclrdAll  = unclrd.reduce((a, b) => a + b, 0);
+    initChart('chartGlobal', 'doughnut', {
+        labels: ['Effacées', 'Non effacées'],
+        datasets: [{ data: [clearedAll, unclrdAll], backgroundColor: ['#10b981', '#ef4444'], borderWidth: 2, borderColor: '#1a1d2e' }]
+    });
+
+    // Chart 5 : Comparaison groupée
+    initChart('chartCompar', 'bar', {
+        labels: labels,
+        datasets: [
+            { label: 'Effacées',     data: cleared, backgroundColor: '#10b981cc', borderRadius: 4 },
+            { label: 'Non effacées', data: unclrd,  backgroundColor: '#ef4444cc', borderRadius: 4 }
+        ]
+    });
+
+    // Charts optionnels
+    renderWeeklyChart(weekly.weekly || weekly);
+    renderSeverityChart(severity.severity || severity);
+}
+
+function renderWeeklyChart(data) {
+    if (!data || typeof data !== 'object' || Object.keys(data).length === 0) return;
+    // À adapter selon la structure renvoyée par le backend
+    console.warn('renderWeeklyChart : données non encore implémentées côté backend');
 }
 
 function renderSeverityChart(data) {
-    if (!data || typeof data !== 'object') return;
-    
-    const domains = Object.keys(data);
-    const critical = domains.map(d => data[d]?.critical || data[d]?.Critical || 0);
-    const major = domains.map(d => data[d]?.major || data[d]?.Major || 0);
-    const minor = domains.map(d => data[d]?.minor || data[d]?.Minor || 0);
-    
-    initChart('cSeverity', 'line', {
-        labels: domains,
-        datasets: [
-            { label: 'Critique', data: critical, borderColor: '#ff3b30', tension: 0.3, fill: false },
-            { label: 'Majeur', data: major, borderColor: '#FF7900', tension: 0.3, fill: false },
-            { label: 'Mineur', data: minor, borderColor: '#ff9f0a', tension: 0.3, fill: false }
-        ]
-    });
+    if (!data || typeof data !== 'object' || Object.keys(data).length === 0) return;
+    // À adapter selon la structure renvoyée par le backend
+    console.warn('renderSeverityChart : données non encore implémentées côté backend');
 }
 
-function renderDonutChart(stats) {
-    if (!stats || !stats.domains) return;
-    
-    const domains = Object.keys(stats.domains);
-    const totals = domains.map(d => stats.domains[d].total);
-    
-    initChart('cDonut', 'doughnut', {
-        labels: domains,
-        datasets: [{
-            data: totals,
-            backgroundColor: ['#FF7900', '#0a84ff', '#34c759', '#ff9f0a', '#bf5af2'],
-            borderWidth: 0
-        }]
-    }, { cutout: '70%' });
-}
+// ── TABLEAU RÉCAPITULATIF ────────────────────────────────────────
+const DOMAIN_PAGES = {
+    VSWR:             'vswr.html',
+    Clock:            'clock.html',
+    RTWP:             'rtwp.html',
+    ENV:              'env_alarms.html',
+    'Impact Service': 'impact_service.html',
+};
 
-function renderRateChart(stats) {
-    if (!stats || !stats.domains) return;
-    
-    const domains = Object.keys(stats.domains);
-    const rates = domains.map(d => stats.domains[d].rate);
-    
-    initChart('cRate', 'polarArea', {
-        labels: domains,
-        datasets: [{
-            data: rates,
-            backgroundColor: ['rgba(255,121,0,0.5)', 'rgba(10,132,255,0.5)', 'rgba(52,199,89,0.5)', 'rgba(255,159,10,0.5)', 'rgba(191,90,242,0.5)']
-        }]
-    });
-}
+function renderSummaryTable(domains) {
+    const tbody = document.getElementById('summaryTable');
+    if (!tbody) return;
 
-function renderStatusChart(stats) {
-    if (!stats || !stats.domains) return;
-    
-    const domains = Object.keys(stats.domains);
-    const cleared = domains.map(d => stats.domains[d].cleared);
-    const uncleared = domains.map(d => stats.domains[d].uncleared);
-    
-    initChart('cStatus', 'bar', {
-        labels: domains,
-        datasets: [
-            { label: 'Cleared', data: cleared, backgroundColor: '#34c759' },
-            { label: 'Uncleared', data: uncleared, backgroundColor: '#ff3b30' }
-        ]
-    }, { indexAxis: 'y' });
-}
-
-function renderTop10(data) {
-    const body = document.getElementById('top10Body');
-    if (!body) return;
-    body.innerHTML = '';
-    
-    if (!data || data.length === 0) {
-        body.innerHTML = '<tr class="empty-row"><td colspan="4">Aucune donnée trouvée</td></tr>';
+    if (!domains || domains.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:2rem">Aucune donnée disponible</td></tr>';
         return;
     }
-    
-    const max = data[0].total || data[0].count || 1;
-    data.forEach((r, i) => {
-        const count = r.total || r.count || 0;
-        const pct = Math.round((count / max) * 100);
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td><div class="rank ${i < 3 ? 'r' + (i + 1) : ''}">${i + 1}</div></td>
-            <td style="font-weight:600">${escapeHtml(r.site || r.name || 'N/A')}</td>
-            <td><span class="cpill">${count.toLocaleString()}</span></td>
+
+    tbody.innerHTML = domains.map(d => {
+        const color = domColor(d.domain);
+        const page  = DOMAIN_PAGES[d.domain] || '#';
+        const badge = d.uncleared > 0
+            ? '<span class="badge badge-uncleared">Actif</span>'
+            : '<span class="badge badge-cleared">OK</span>';
+
+        return `<tr>
             <td>
-                <div style="display:flex;align-items:center;gap:8px">
-                    <div style="flex:1;height:4px;background:var(--surface2);border-radius:2px;overflow:hidden">
-                        <div style="width:${pct}%;height:100%;background:var(--orange)"></div>
-                    </div>
-                    <span style="font-size:10px;color:var(--muted);width:24px">${pct}%</span>
-                </div>
+                <span style="display:inline-flex;align-items:center;gap:6px">
+                    <span style="width:10px;height:10px;border-radius:50%;background:${color};display:inline-block"></span>
+                    <strong>${escapeHtml(d.domain)}</strong>
+                </span>
             </td>
-        `;
-        body.appendChild(tr);
+            <td><code style="font-size:.78rem;color:var(--muted)">${escapeHtml(d.table || '')}</code></td>
+            <td>${fmt(d.total)}</td>
+            <td style="color:var(--green)">${fmt(d.cleared)}</td>
+            <td style="color:var(--red)">${fmt(d.uncleared)}</td>
+            <td><span class="pct${d.rate < 50 ? ' bad' : ''}">${d.rate}%</span></td>
+            <td>${badge}</td>
+            <td><a href="${page}" style="color:var(--orange);font-size:.75rem;text-decoration:none">Voir &rarr;</a></td>
+        </tr>`;
+    }).join('');
+}
+
+// ── UPLOAD ───────────────────────────────────────────────────────
+function initUploadArea() {
+    const area  = document.getElementById('uploadArea');
+    const input = document.getElementById('fileInput');
+    if (!area || !input) return;
+
+    area.addEventListener('dragover',  e => { e.preventDefault(); area.classList.add('drag-over'); });
+    area.addEventListener('dragleave', () => area.classList.remove('drag-over'));
+    area.addEventListener('drop', e => {
+        e.preventDefault();
+        area.classList.remove('drag-over');
+        if (e.dataTransfer.files[0]) previewFile(e.dataTransfer.files[0]);
+    });
+    area.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+        if (input.files[0]) previewFile(input.files[0]);
     });
 }
 
-function renderBagots(data) {
-    const body = document.getElementById('bagotBody');
-    if (!body) return;
-    body.innerHTML = '';
-    
-    if (!data || data.length === 0) {
-        body.innerHTML = '<tr class="empty-row"><td colspan="4">Aucun bagot détecté</td></tr>';
-        return;
-    }
-    
-    const max = data[0].occurrences || data[0].count || 1;
-    data.forEach((r, i) => {
-        const count = r.occurrences || r.count || 0;
-        const pct = Math.round((count / max) * 100);
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td><div class="rank ${i < 3 ? 'r' + (i + 1) : ''}">${i + 1}</div></td>
-            <td style="font-weight:600">${escapeHtml(r.site || 'N/A')}</td>
-            <td><span class="cpill" style="background:rgba(10,132,255,0.1);color:var(--blue)">${count.toLocaleString()}</span></td>
-            <td>
-                <div style="display:flex;align-items:center;gap:8px">
-                    <div style="flex:1;height:4px;background:var(--surface2);border-radius:2px;overflow:hidden">
-                        <div style="width:${pct}%;height:100%;background:var(--blue)"></div>
-                    </div>
-                    <span style="font-size:10px;color:var(--muted);width:24px">${pct}%</span>
-                </div>
-            </td>
-        `;
-        body.appendChild(tr);
-    });
-    
-    initChart('cBagots', 'bar', {
-        labels: data.map(r => r.site),
-        datasets: [{ label: 'Occurrences', data: data.map(r => r.occurrences || r.count), backgroundColor: 'rgba(10,132,255,0.6)', borderRadius: 4 }]
-    }, { indexAxis: 'y' });
-}
+function previewFile(file) {
+    const sec = document.getElementById('filePreviewSection');
+    const fn  = document.getElementById('previewFileName');
+    const mt  = document.getElementById('previewMeta');
 
-// ── IMPORT ───────────────────────────────────────────────
-function onFileSelect(input) {
-    const label = document.getElementById('fileLabel');
-    if (input.files && input.files[0]) {
-        label.textContent = input.files[0].name;
-        label.style.color = 'var(--orange)';
-    } else {
-        label.textContent = "Aucun fichier sélectionné";
-        label.style.color = 'var(--muted)';
+    if (sec) sec.style.display = 'block';
+    if (fn)  fn.textContent = file.name;
+    if (mt)  mt.textContent = (file.size / 1024).toFixed(1) + ' Ko';
+
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (ext === 'csv') {
+        const reader = new FileReader();
+        reader.onload = e => renderPreviewTable(e.target.result.split('\n').map(r => r.split(',')));
+        reader.readAsText(file);
+    } else if (ext === 'xlsx' || ext === 'xls') {
+        const reader = new FileReader();
+        reader.onload = e => {
+            const wb = XLSX.read(e.target.result, { type: 'array' });
+            const ws = wb.Sheets[wb.SheetNames[0]];
+            const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
+            renderPreviewTable(rows);
+        };
+        reader.readAsArrayBuffer(file);
     }
 }
 
-async function doClassify() {
-    const file = document.getElementById('fileInput').files[0];
-    if (!file) return showToast("Veuillez choisir un fichier");
-    
-    const formData = new FormData();
-    formData.append('file', file);
-    
-    const res = document.getElementById('importResult');
-    const pb = document.getElementById('pb');
-    const pf = document.getElementById('pf');
-    
-    res.textContent = "Classification en cours...";
-    pb.classList.add('show');
-    pf.style.width = '30%';
-    
+function renderPreviewTable(rows) {
+    const MAX = 6;
+    const table = document.getElementById('previewTable');
+    const footer = document.getElementById('previewFooter');
+    if (!table) return;
+
+    const head = rows[0] || [];
+    const body = rows.slice(1, MAX + 1);
+
+    table.innerHTML =
+        '<thead><tr>' + head.map(h => `<th>${escapeHtml(String(h || ''))}</th>`).join('') + '</tr></thead>' +
+        '<tbody>' + body.map(r => {
+            return '<tr>' + head.map((_, i) => `<td>${escapeHtml(String(r[i] !== undefined ? r[i] : ''))}</td>`).join('') + '</tr>';
+        }).join('') + '</tbody>';
+
+    if (footer) footer.textContent = `${rows.length - 1} ligne(s) - ${head.length} colonne(s)`;
+}
+
+function clearPreview() {
+    const sec = document.getElementById('filePreviewSection');
+    const inp = document.getElementById('fileInput');
+    if (sec) sec.style.display = 'none';
+    if (inp) inp.value = '';
+}
+
+async function uploadFile() {
+    const input = document.getElementById('fileInput');
+    const domain = document.getElementById('domainSelect') ? document.getElementById('domainSelect').value : null;
+    const btn = document.getElementById('btnImport');
+
+    if (!input || !input.files[0]) { showToast('Choisissez un fichier'); return; }
+    if (!domain) { showToast('Choisissez un domaine'); return; }
+
+    const fd = new FormData();
+    fd.append('file', input.files[0]);
+    fd.append('domain', domain);
+
+    const pb = document.getElementById('progressBar');
+    const pf = document.getElementById('progressFill');
+    if (pb) pb.style.display = 'block';
+    if (pf) pf.style.width = '0%';
+    if (btn) btn.disabled = true;
+    hideResult();
+
     try {
-        const r = await fetch('/api/classify', { method: 'POST', body: formData });
-        const text = await r.text();
-        let d;
-        try {
-            d = JSON.parse(text);
-        } catch (je) {
-            console.error("Non-JSON response:", text);
-            throw new Error("Réponse non JSON reçue du serveur.");
-        }
-        
-        pf.style.width = '100%';
-        
-        if (d.status === 'ok') {
-            res.style.color = 'var(--green)';
-            res.innerHTML = `Classification OK : <b>${d.rows_inserted}</b> alarmes importées.<br><small>${d.message}</small>`;
-            loadAllData();
-        } else {
-            res.style.color = 'var(--red)';
-            res.textContent = "Erreur : " + (d.error || d.message);
-        }
-    } catch (e) {
-        res.style.color = 'var(--red)';
-        res.textContent = "Erreur serveur : " + e.message;
-    } finally {
-        setTimeout(() => pb.classList.remove('show'), 4000);
-    }
-}
-
-async function doImport() {
-    const file = document.getElementById('fileInput').files[0];
-    const domain = document.getElementById('domainSel').value;
-    if (!file) return showToast("Veuillez choisir un fichier");
-    
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('domain', domain);
-    
-    const res = document.getElementById('importResult');
-    const pb = document.getElementById('pb');
-    const pf = document.getElementById('pf');
-    
-    res.textContent = "Importation...";
-    pb.classList.add('show');
-    pf.style.width = '50%';
-    
-    try {
-        const r = await fetch('/api/import', { method: 'POST', body: formData });
+        const r = await fetch(`${API_BASE}/import`, { method: 'POST', body: fd, signal: AbortSignal.timeout(60000) });
         const d = await r.json();
-        
-        pf.style.width = '100%';
-        
-        if (d.status === 'ok' || d.status === 'partial') {
-            res.style.color = 'var(--green)';
-            res.textContent = d.message;
-            loadAllData();
-        } else {
-            res.style.color = 'var(--red)';
-            res.textContent = "Erreur : " + d.error;
-        }
-    } catch (e) {
-        res.style.color = 'var(--red)';
-        res.textContent = "Erreur serveur : " + e.message;
-    } finally {
-        setTimeout(() => pb.classList.remove('show'), 4000);
-    }
-}
+        if (d.error) throw new Error(d.error);
 
-async function doTrain() {
-    const file = document.getElementById('fileInput').files[0];
-    const domain = document.getElementById('trainDomainSel').value;
-    if (!file) return showToast("Choisissez un fichier de référence");
-    
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('domain', domain);
-    
-    const res = document.getElementById('importResult');
-    res.textContent = "Enrichissement du modèle...";
-    
-    try {
-        const r = await fetch('/api/train', { method: 'POST', body: formData });
-        const d = await r.json();
-        if (d.status === 'ok') {
-            res.style.color = 'var(--blue)';
-            res.textContent = d.message;
-        } else {
-            res.style.color = 'var(--red)';
-            res.textContent = d.error;
-        }
-    } catch (e) {
-        res.textContent = "Erreur : " + e.message;
-    }
-}
-
-// ── HISTORY ──────────────────────────────────────────────
-function renderHistory(data) {
-    const body = document.getElementById('histBody');
-    if (!body) return;
-    body.innerHTML = '';
-    
-    if (!Array.isArray(data) || data.length === 0) {
-        body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:12px;color:var(--muted)">Aucun historique</td></tr>';
-        return;
-    }
-    
-    data.forEach(h => {
-        const tr = document.createElement('tr');
-        const st = h.status === 'ok' ? 'badge-ok' : h.status === 'partial' ? 'badge-or' : 'badge-ko';
-        tr.innerHTML = `
-            <td style="padding:6px 8px">${h.id}</td>
-            <td style="padding:6px 8px"><b>${escapeHtml(h.file_name)}</b></td>
-            <td style="padding:6px 8px"><span class="badge badge-mu">${escapeHtml(h.domain)}</span></td>
-            <td style="padding:6px 8px">${h.rows_inserted} / ${h.rows_read}</td>
-            <td style="padding:6px 8px"><span class="badge ${st}">${h.status}</span></td>
-            <td style="padding:6px 8px;font-size:10px">${h.imported_at}</td>
-            <td style="padding:6px 8px"><button class="btn btn-ghost btn-sm" onclick="deleteHistory(${h.id})">Suppr.</button></td>
-        `;
-        body.appendChild(tr);
-    });
-}
-
-async function deleteHistory(id) {
-    if (!confirm("Supprimer cette entrée de l'historique ?")) return;
-    try {
-        await fetch(`/api/history/${id}`, { method: 'DELETE' });
+        showResult('ok', `Import réussi - ${domain}`, `${fmt(d.inserted || d.rows_inserted || 0)} ligne(s) insérée(s)`);
+        showToast(`Import ${domain} terminé`);
+        clearPreview();
+        loadHistory();
         loadAllData();
     } catch (e) {
-        showToast("Erreur suppression");
+        showResult('err', "Erreur d'import", e.message);
+        showToast('Erreur : ' + e.message);
+    } finally {
+        if (btn) btn.disabled = false;
+        setTimeout(() => {
+            if (pb) pb.style.display = 'none';
+            if (pf) pf.style.width = '0%';
+        }, 1500);
     }
 }
 
-// ── UTILS ────────────────────────────────────────────────
+// ── HISTORIQUE ───────────────────────────────────────────────────
+async function loadHistory() {
+    const tbody = document.getElementById('historyBody');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="empty-history">Chargement...</td></tr>';
+
+    try {
+        const r = await fetch(`${API_BASE}/history`, { signal: AbortSignal.timeout(8000) });
+        const d = await r.json();
+        if (d.error) throw new Error(d.error);
+
+        _historyAll = Array.isArray(d) ? d : (d.history || []);
+        renderHistory();
+        renderHistoryStats();
+    } catch (e) {
+        console.error(e);
+        if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="empty-history" style="color:var(--red)">Erreur : ${e.message}</td></tr>`;
+    }
+}
+
+function filterHistory(filter, btn) {
+    _historyFilter = filter;
+    document.querySelectorAll('#historyFilters .filter-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    renderHistory();
+}
+
+function renderHistory() {
+    const tbody = document.getElementById('historyBody');
+    if (!tbody) return;
+
+    const rows = _historyFilter === 'all'
+        ? _historyAll
+        : _historyAll.filter(h => h.domain === _historyFilter);
+
+    if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="10" class="empty-history">Aucun import pour ce domaine</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = rows.map((h, i) => {
+        const st = h.status === 'ok' ? '<span class="badge badge-cleared">OK</span>' :
+                   h.status === 'partial' ? '<span class="badge" style="background:#f59e0b22;color:#f59e0b">Partiel</span>' :
+                   '<span class="badge badge-uncleared">Erreur</span>';
+
+        const dt = h.imported_at ? new Date(h.imported_at) : null;
+        const date = dt ? dt.toLocaleDateString('fr-FR') : '-';
+        const time = dt ? dt.toLocaleTimeString('fr-FR') : '-';
+
+        return `<tr>
+            <td>${rows.length - i}</td>
+            <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(h.filename || h.file_name || '-')}</td>
+            <td><span style="color:${domColor(h.domain)};font-weight:600">${escapeHtml(h.domain || '-')}</span></td>
+            <td><code style="font-size:.75rem">${escapeHtml(h.table_name || '-')}</code></td>
+            <td>${fmt(h.rows_read || 0)}</td>
+            <td>${fmt(h.rows_inserted || 0)}</td>
+            <td>${st}</td>
+            <td>${date}</td>
+            <td>${time}</td>
+            <td><button class="btn btn-danger btn-sm" onclick="confirmDeleteHistory(${h.id})">Suppr.</button></td>
+        </tr>`;
+    }).join('');
+}
+
+function renderHistoryStats() {
+    const total    = _historyAll.length;
+    const inserted = _historyAll.reduce((s, h) => s + (h.rows_inserted || 0), 0);
+    const partial  = _historyAll.filter(h => h.status === 'partial').length;
+    const errors   = _historyAll.filter(h => h.status === 'error').length;
+
+    set('hStatTotal',    total + ' import(s)');
+    set('hStatInserted', fmt(inserted) + ' lignes insérées');
+    set('hStatPartial',  partial > 0 ? partial + ' partiels' : '');
+    set('hStatError',    errors > 0 ? errors + ' erreur(s)' : '');
+}
+
+function confirmDeleteHistory(id) {
+    openConfirm(
+        'Supprimer cette entrée ?',
+        "Seule l'entrée d'historique est supprimée. Les données restent intactes.",
+        '',
+        async () => {
+            try {
+                await fetch(`${API_BASE}/history/${id}`, { method: 'DELETE', signal: AbortSignal.timeout(5000) });
+                showToast('Entrée supprimée');
+                loadHistory();
+            } catch (e) {
+                showToast('Erreur : ' + e.message);
+            }
+        }
+    );
+}
+
+function confirmClearAll() {
+    openConfirm(
+        "Supprimer tout l'historique ?",
+        'Toutes les entrées seront effacées. Les données restent intactes.',
+        _historyAll.length + ' entrée(s)',
+        async () => {
+            try {
+                await fetch(`${API_BASE}/history`, { method: 'DELETE', signal: AbortSignal.timeout(8000) });
+                showToast('Historique effacé');
+                _historyAll = [];
+                renderHistory();
+                renderHistoryStats();
+            } catch (e) {
+                showToast('Erreur : ' + e.message);
+            }
+        }
+    );
+}
+
+// ── CONFIRM DIALOG ───────────────────────────────────────────────
+function openConfirm(title, msg, info, callback) {
+    set('confirmTitle', title);
+    set('confirmMsg',   msg);
+    set('confirmInfo',  info);
+    _confirmCallback = callback;
+
+    const overlay = document.getElementById('confirmOverlay');
+    if (overlay) overlay.style.display = 'flex';
+}
+
+function closeConfirm() {
+    _confirmCallback = null;
+    const overlay = document.getElementById('confirmOverlay');
+    if (overlay) overlay.style.display = 'none';
+}
+
+// ── UTILITAIRES ──────────────────────────────────────────────────
+function set(id, val) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+}
+
+function fmt(n) {
+    return Number(n).toLocaleString('fr-FR');
+}
+
 function showToast(msg) {
-    const t = document.getElementById('toast') || createToastEl();
+    const t = document.getElementById('toast');
+    if (!t) return;
     t.textContent = msg;
-    t.classList.add('show');
-    setTimeout(() => t.classList.remove('show'), 3000);
-}
-
-function createToastEl() {
-    const t = document.createElement('div');
-    t.id = 'toast';
-    t.className = 'toast-notification';
-    document.body.appendChild(t);
-    return t;
-}
-
-function toggleZoom(el) {
-    const bg = document.querySelector('.zoom-bg') || createZoomBg();
-    if (el.classList.contains('zoomed')) {
-        el.classList.remove('zoomed');
-        bg.classList.remove('show');
-    } else {
-        document.querySelectorAll('.cb.zoomed').forEach(c => c.classList.remove('zoomed'));
-        el.classList.add('zoomed');
-        bg.classList.add('show');
-    }
-}
-
-function createZoomBg() {
-    const bg = document.createElement('div');
-    bg.className = 'zoom-bg';
-    bg.onclick = () => {
-        document.querySelectorAll('.cb.zoomed').forEach(c => c.classList.remove('zoomed'));
-        bg.classList.remove('show');
-    };
-    document.body.appendChild(bg);
-    return bg;
+    t.style.display = 'block';
+    setTimeout(() => { t.style.display = 'none'; }, 3500);
 }
 
 function escapeHtml(text) {
-    if (text === null || text === undefined) return '';
+    if (text == null) return '';
     const div = document.createElement('div');
-    div.textContent = text;
+    div.textContent = String(text);
     return div.innerHTML;
 }
 
-function getThemeColors() {
-    const isDark = document.documentElement.classList.contains('dark') || document.body.classList.contains('dark-mode');
-    return {
-        text: isDark ? '#e5e7eb' : '#1f2937',
-        surface: isDark ? '#1f2937' : '#ffffff',
-        grid: isDark ? '#374151' : '#e5e7eb'
-    };
+function showResult(type, title, detail) {
+    const banner = document.getElementById('resultBanner');
+    if (!banner) return;
+    banner.style.display = 'flex';
+    banner.className = 'result-banner result-' + type;
+    set('resultTitle', title);
+    set('resultDetail', detail);
 }
 
-function loadTheme() {
-    const saved = localStorage.getItem('dashboard_theme');
-    if (saved === 'dark') {
-        document.documentElement.classList.add('dark');
-    }
+function hideResult() {
+    const b = document.getElementById('resultBanner');
+    if (b) b.style.display = 'none';
 }
 
-// ── MAINTENANCE / CLEAR ───────────────────────────────────
-function showClearModal() {
-    document.getElementById('clearModal').classList.add('show');
-}
-
-function closeClearModal() {
-    document.getElementById('clearModal').classList.remove('show');
-}
-
-function confirmClear() {
-    closeClearModal();
-    document.getElementById('authModal').classList.add('show');
-}
-
-function closeAuthModal() {
-    document.getElementById('authModal').classList.remove('show');
-    document.getElementById('authPassword').value = '';
-    document.getElementById('authError').textContent = '';
-}
-
-async function confirmAuth() {
-    const pwd = document.getElementById('authPassword').value;
-    const dom = document.getElementById('clearDomSel').value;
-    
-    if (pwd !== 'admin') {
-        document.getElementById('authError').textContent = "Mot de passe incorrect";
-        return;
-    }
-    
-    try {
-        const r = await fetch(`/api/clear`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ domain: dom })
-        });
-        const d = await r.json();
-        if (d.status === 'ok') {
-            showToast("Données supprimées");
-            closeAuthModal();
-            loadAllData();
-        } else {
-            showToast("Erreur : " + d.error);
-        }
-    } catch (e) {
-        showToast("Erreur serveur");
-    }
-}
-
-// ── NETTOYAGE ────────────────────────────────────────────
-window.addEventListener('beforeunload', () => {
-    if (autoRefresh) {
-        clearInterval(autoRefresh);
-        autoRefresh = null;
-    }
-});
+// ── EXPOSITION DES FONCTIONS GLOBALES (pour onclick HTML) ────────
+window.setFilter           = setFilter;
+window.setDomain           = setDomain;
+window.uploadFile          = uploadFile;
+window.confirmDeleteHistory = confirmDeleteHistory;
+window.confirmClearAll     = confirmClearAll;
+window.closeConfirm        = closeConfirm;
+window.filterHistory       = filterHistory;
