@@ -1,0 +1,29 @@
+# Configuration Application - Incidents Management System
+
+# Flask Configuration
+port: 5000
+debug: True
+secret_key: 'your-secret-key-here-change-in-production'
+
+# Database Configuration
+database:
+  type: 'sqlite'  # Options: sqlite, mysql, mongodb
+  url: 'sqlite:///incidents.db'
+  # Pour MySQL: 'mysql+pymysql://user:password@localhost/incidents_db'
+  # Pour MongoDB: 'mongodb://localhost:27017/incidents_db'
+
+# Logging
+logging:
+  level: 'DEBUG'
+  format: '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+
+# API Configuration
+api:
+  timeout: 30
+  max_retries: 3
+
+# Feature Flags
+features:
+  enable_dashboard: true
+  enable_analytics: true
+  enable_export: true
